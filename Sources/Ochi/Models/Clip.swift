@@ -1,0 +1,208 @@
+import AppKit
+import SwiftUI
+
+enum ClipKind: String, CaseIterable, Sendable {
+    case text, code, address, link, image, color, file
+}
+
+enum ClipFilter: String, CaseIterable, Identifiable, Sendable {
+    case recent, images, links, colors, text, files, favorites
+
+    var id: String { rawValue }
+
+    var emptySymbol: String {
+        switch self {
+        case .recent: "clock"
+        case .images: "photo"
+        case .links: "link"
+        case .colors: "paintpalette"
+        case .text: "text.alignleft"
+        case .files: "doc"
+        case .favorites: "star"
+        }
+    }
+
+    var emptyMessage: String {
+        switch self {
+        case .recent: "Copy something and it lands here."
+        case .images: "Copy an image and it lands here."
+        case .links: "Copy a URL and it lands here as a card."
+        case .colors: "Copy a hex value and it lands here."
+        case .text: "Copy some text and it lands here."
+        case .files: "Copy a file in Finder and it lands here."
+        case .favorites: "Pull a clip upward — or hold it — to keep it here."
+        }
+    }
+
+    func matches(_ clip: Clip) -> Bool {
+        switch self {
+        case .recent: true
+        case .favorites: clip.isFavorite
+        default: clip.kind.type.filterFamily == self
+        }
+    }
+}
+
+struct Clip: Identifiable, Equatable {
+    let id: UUID
+    let kind: ClipKind
+    var createdAt: Date
+    var isFavorite: Bool
+    let sourceBundleID: String
+
+    var text: String?
+    var color: Color?
+
+    /// Computed, not stored: a stored property would become a memberwise-init default that does not match `text`.
+    var textStamp: SourceStamp { SourceStamp(text) }
+
+    var colorHex: String?
+    var colorStops: [String] = []
+    var blobFilename: String?
+    var fileName: String?
+    var filePaths: [String]?
+    var byteSize: Int64?
+
+    var imageText: String?
+
+    var linkTitle: String?
+    var linkSiteName: String?
+    var linkImageFilename: String?
+    var linkIconFilename: String?
+    var linkFetchAttempted: Bool = false
+
+    var codeLanguage: String?
+
+    var addressTitle: String?
+    var addressSubtitle: String?
+    var latitude: Double?
+    var longitude: Double?
+
+    var isVaulted: Bool = false
+
+    var isMissing: Bool = false
+
+    struct SearchNeedle: Sendable {
+        let lowered: String
+        let asciiBytes: [UInt8]?
+
+        init?(_ query: String) {
+            let trimmed = query.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty else { return nil }
+            let lowered = trimmed.lowercased()
+            self.lowered = lowered
+            self.asciiBytes = lowered.utf8.allSatisfy { $0 < 0x80 } ? Array(lowered.utf8) : nil
+        }
+
+        func matches(_ field: String?) -> Bool {
+            guard let field, !field.isEmpty else { return false }
+            if let needle = asciiBytes {
+                return Self.asciiContains(field, lowerNeedleUTF8: needle)
+            }
+            return field.lowercased().contains(lowered)
+        }
+
+        /// Zero-allocation case-folding UTF-8 byte scan for ASCII needles.
+        /// UTF-8 guarantees no multi-byte code unit is `< 0x80`. Intentionally byte-level for ASCII queries:
+        /// it matches ASCII base letters inside decomposed Unicode (e.g. `"cafe"` in `"cafe\u{0301}"`) and
+        /// skips rare non-ASCII case folds like Kelvin (`U+212A`). Non-ASCII needles fall back to `lowercased()`.
+        private static func asciiContains(_ haystack: String, lowerNeedleUTF8 needle: [UInt8]) -> Bool {
+            let needleCount = needle.count
+            guard needleCount > 0 else { return true }
+            let found: Bool? = haystack.utf8.withContiguousStorageIfAvailable { buf in
+                let haystackCount = buf.count
+                guard needleCount <= haystackCount else { return false }
+                let first = needle[0]
+                let limit = haystackCount - needleCount
+                var i = 0
+                while i <= limit {
+                    let b = buf[i]
+                    let folded = (b >= 65 && b <= 90) ? (b &+ 32) : b
+                    if folded == first {
+                        var j = 1
+                        while j < needleCount {
+                            let c = buf[i &+ j]
+                            let fc = (c >= 65 && c <= 90) ? (c &+ 32) : c
+                            if fc != needle[j] { break }
+                            j &+= 1
+                        }
+                        if j == needleCount { return true }
+                    }
+                    i &+= 1
+                }
+                return false
+            }
+            return found ?? haystack.lowercased().contains(String(decoding: needle, as: UTF8.self))
+        }
+    }
+
+    func matchesSearch(_ query: String) -> Bool {
+        guard let needle = SearchNeedle(query) else { return true }
+        return matchesSearch(needle)
+    }
+
+    func matchesSearch(_ needle: SearchNeedle) -> Bool {
+        needle.matches(text)
+            || needle.matches(colorHex)
+            || needle.matches(fileName)
+            || needle.matches(linkTitle)
+            || needle.matches(linkSiteName)
+            || needle.matches(addressTitle)
+            || needle.matches(addressSubtitle)
+            || (filePaths?.contains(where: { needle.matches($0) }) ?? false)
+    }
+}
+
+extension Array {
+    subscript(safe index: Int) -> Element? {
+        indices.contains(index) ? self[index] : nil
+    }
+}
+
+// MARK: - Relative time
+
+extension Date {
+    func compactAgo(from reference: Date = Date()) -> String {
+        let seconds = Int(reference.timeIntervalSince(self))
+        return switch seconds {
+        case ..<60: "\(max(seconds, 0))s ago"
+        case ..<3600: "\(seconds / 60)m ago"
+        case ..<86_400: "\(seconds / 3600)h ago"
+        default: "\(seconds / 86_400)d ago"
+        }
+    }
+}
+
+// MARK: - Byte formatting
+
+extension Int64 {
+    /// `.useBytes` is needed: without it a small file rounds up to "1 KB".
+    var formattedBytes: String {
+        Self.byteFormatter.string(fromByteCount: self)
+    }
+
+    /// `nonisolated(unsafe)`: `ByteCountFormatter` is not `Sendable`, but it is never mutated after setup.
+    /// Not `ByteCountFormatStyle`: it prints different strings ("Zero kB", "999 bytes" as "1 kB").
+    nonisolated(unsafe) private static let byteFormatter: ByteCountFormatter = {
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        formatter.allowedUnits = [.useBytes, .useKB, .useMB, .useGB]
+        return formatter
+    }()
+}
+
+// MARK: - Source app icons
+
+/// A bundle ID with no installed app is cached as `nil` too, or each miss is a Launch Services query per tile per render.
+@MainActor
+enum SourceIcon {
+    private static var cache: [String: NSImage?] = [:]
+
+    static func icon(forBundleID bundleID: String) -> NSImage? {
+        if let hit = cache[bundleID] { return hit }
+        let icon = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
+            .map { NSWorkspace.shared.icon(forFile: $0.path) }
+        cache[bundleID] = .some(icon)
+        return icon
+    }
+}

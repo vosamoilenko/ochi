@@ -1,0 +1,501 @@
+import AppKit
+import CaptureStudio
+import OchiWire
+import Observation
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private let preferences = Preferences.shared
+
+    private var model: AppModel!
+    private var store: ClipStore?
+    private var service: ClipboardService?
+    private var drains: [String: RefinementDrain] = [:]
+    private var blobs: BlobStore?
+    private var controller: NotchWindowController?
+    private var settings: SettingsWindowController?
+    private var statusItem: NSStatusItem?
+    private var pauseMenuItem: NSMenuItem?
+    private var nclip: NClipServer?
+    private var studio: CaptureStudio?
+    private var captureHotkeys: [UInt32: GlobalHotkey] = [:]
+    private var captureStatus = (recording: false, detail: "")
+    private var pendingShrinks: [URL]? = []
+    private var sigtermSource: DispatchSourceSignal?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.accessory)
+        installTerminateHandler()
+
+        // Installed before any view exists, so an early dump signal cannot race the handler install.
+        PerfProbe.shared.installSignalHandler()
+
+        PerfProbe.shared.begin("launch.toFirstShelf")
+
+        studio = makeStudio()
+        installStatusItem()
+
+        model = makeModel()
+        installTranscription()
+
+        let controller = NotchWindowController(model: model, preferences: preferences)
+        controller.recordingControlsFrame = { [weak studio] in studio?.recordingControlsFrame }
+        // A drawing overlay is closed before a recording is asked about: its panel takes the key the tap lets through.
+        controller.passesEscape = { [weak studio] in
+            guard let studio else { return false }
+            return studio.holdsEscape || studio.isDrawing
+        }
+        controller.onDrawGesture = { [weak studio] in
+            guard let studio, studio.drawGestureEnabled else { return }
+            studio.toggleDraw()
+        }
+        controller.onVideoRecordGesture = { [weak studio] in
+            guard let studio, studio.videoRecordGestureEnabled else { return }
+            studio.toggleVideoRecord()
+        }
+        controller.start()
+        self.controller = controller
+
+        let settings = SettingsWindowController(
+            preferences: preferences,
+            rebindChord: { [weak controller] chord, binding in
+                controller?.rebind(chord, binding) ?? false
+            },
+            storageUsage: { await StorageUsage.current() },
+            wipeStorage: { [weak model] in await model?.wipeAllData() },
+            vaultCount: { [weak model] in await model?.vaultItemCount() ?? nil },
+            eraseVault: { [weak model] in await model?.eraseVault() },
+            studio: studio
+        )
+        model.openSettings = { [weak settings] in settings?.showSettings() }
+        self.settings = settings
+
+        LoginItem.reconcile(into: preferences)
+        applyPreferences()
+        observePreferences()
+
+        NSApp.servicesProvider = self
+        NSUpdateDynamicServices()
+        studio?.start()
+        if let pending = pendingShrinks, !pending.isEmpty { studio?.shrink(urls: pending) }
+        pendingShrinks = nil
+
+        settings.showWelcomeIfNeeded()
+        if DebugOptions.openSettings { settings.showSettings() }
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        studio?.canQuit() == false ? .terminateCancel : .terminateNow
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        shrink(urls)
+    }
+
+    private func shrink(_ urls: [URL]) {
+        if pendingShrinks != nil {
+            pendingShrinks?.append(contentsOf: urls)
+        } else {
+            studio?.shrink(urls: urls)
+        }
+    }
+
+    @objc(shrinkFiles:userData:error:)
+    func shrinkFiles(_ pasteboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
+        let urls = pasteboard.readObjects(
+            forClasses: [NSURL.self],
+            options: [.urlReadingFileURLsOnly: true]
+        ) as? [URL] ?? []
+        guard !urls.isEmpty else {
+            error.pointee = "No files selected"
+            return
+        }
+        guard studio != nil || pendingShrinks != nil else {
+            error.pointee = "Screen capture is unavailable"
+            return
+        }
+        shrink(urls)
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        sigtermSource?.cancel()
+        sigtermSource = nil
+        preferences.flushPending()
+        studio?.shutdown()
+        controller?.stop()
+        model?.endExternalEdit()
+        if let service { Task { await service.stop() } }
+        // Removed synchronously: the process exits before a Task hop to the server actor would run.
+        if let nclip {
+            Task { await nclip.stop() }
+            if preferences.cliEnabled { Darwin.unlink(WirePaths.socketURL().path) }
+        }
+    }
+
+    private func installTerminateHandler() {
+        signal(SIGTERM, SIG_IGN)
+        let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        source.setEventHandler {
+            NSApp.terminate(nil)
+        }
+        source.resume()
+        sigtermSource = source
+    }
+
+    private func installTranscription() {
+        let session = TranscribeSession { ParakeetTranscriptionProvider() }
+        session.inputDeviceUID = preferences.transcribeInputDeviceUID
+        session.onTranscript = { [weak model] text, target in
+            model?.insertTranscript(text, into: target)
+        }
+        session.onCopy = { [weak model] text in model?.copyTranscript(text) }
+        model.transcribe = session
+        if preferences.viz.showsLiveTranscript {
+            Task(priority: .utility) { await SpeechModels.shared.prewarm() }
+        }
+    }
+
+    // MARK: Preferences
+
+    private func applyPreferences() {
+        applyCapturePreferences()
+        applyRefinerPreferences()
+        applyTranscriptionPreferences()
+        applyRetentionPreferences()
+        applyCLIPreference()
+    }
+
+    private func applyCapturePreferences() {
+        let paused = preferences.isCapturePaused
+        let ignored = Preferences.captureExclusions(preferences.ignoredApps)
+        let code = preferences.code
+        pauseMenuItem?.state = paused ? .on : .off
+        updateStatusIcon(paused: paused)
+        guard let service else { return }
+        Task {
+            await service.setPaused(paused)
+            await service.setIgnoredBundleIDs(ignored)
+            await service.setCodeSettings(code)
+        }
+    }
+
+    private func applyTranscriptionPreferences() {
+        model.transcribe?.inputDeviceUID = preferences.transcribeInputDeviceUID
+    }
+
+    private func applyRefinerPreferences() {
+        guard !drains.isEmpty else { return }
+        let refiners = ClipTypes.refiners(blobs: blobs, code: preferences.code)
+        let enabled = Dictionary(
+            uniqueKeysWithValues: refiners.map { ($0.key, preferences.isEnabled($0.enabledPreference)) }
+        )
+        let updates = refiners.indices.compactMap { index -> (RefinementDrain, RefinerUpdate)? in
+            let refiner = refiners[index]
+            guard let drain = drains[refiner.key] else { return nil }
+            return (drain, RefinerUpdate(
+                refiner: refiner,
+                isEnabled: enabled[refiner.key] ?? false,
+                blockedBy: ClipTypes.blockers(before: index, in: refiners) { enabled[$0] ?? false }
+            ))
+        }
+        Task {
+            for (drain, update) in updates {
+                await drain.update(
+                    refiner: update.refiner,
+                    isEnabled: update.isEnabled,
+                    blockedBy: update.blockedBy
+                )
+            }
+        }
+    }
+
+    private struct RefinerUpdate: Sendable {
+        let refiner: any ClipRefiner
+        let isEnabled: Bool
+        let blockedBy: [String]
+    }
+
+    private func applyRetentionPreferences() {
+        guard let store else { return }
+        let retention = preferences.retentionPerKind
+        let vaultExpiry = preferences.vaultExpiryHours
+        Task {
+            do { try await store.setRetentionLimit(retention) }
+            catch { NSLog("AppDelegate: could not apply retention limit — \(error)") }
+            do {
+                let swept = try await store.setVaultExpiryHours(vaultExpiry)
+                if !swept.isEmpty { await self.model?.refresh() }
+            } catch {
+                NSLog("AppDelegate: could not apply the vault expiry — \(error)")
+            }
+        }
+    }
+
+    private func applyCLIPreference() {
+        guard let nclip else { return }
+        let enabled = preferences.cliEnabled
+        Task {
+            if enabled { _ = await nclip.start() } else { await nclip.stop() }
+        }
+    }
+
+    private func observePreferences() {
+        observe({ [preferences] in
+            _ = preferences.isCapturePaused
+            _ = preferences.ignoredApps
+            _ = preferences.code
+        }, apply: { $0.applyCapturePreferences() })
+        observe({ [preferences] in
+            _ = preferences.linkPreviewsEnabled
+            _ = preferences.mapPreviewsEnabled
+            _ = preferences.imageTextEnabled
+            _ = preferences.code
+        }, apply: { $0.applyRefinerPreferences() })
+        observe({ [preferences] in
+            _ = preferences.transcribeInputDeviceUID
+        }, apply: { $0.applyTranscriptionPreferences() })
+        observe({ [preferences] in
+            _ = preferences.retentionPerKind
+            _ = preferences.vaultExpiryHours
+        }, apply: { $0.applyRetentionPreferences() })
+        observe({ [preferences] in
+            _ = preferences.cliEnabled
+        }, apply: { $0.applyCLIPreference() })
+    }
+
+    private func observe(
+        _ reads: @escaping @MainActor () -> Void,
+        apply: @escaping @MainActor (AppDelegate) -> Void
+    ) {
+        withObservationTracking {
+            reads()
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                apply(self)
+                self.observe(reads, apply: apply)
+            }
+        }
+    }
+
+    // MARK: Model
+
+    private func makeModel() -> AppModel {
+        guard let store = (try? ClipStore.live()) ?? (try? ClipStore.inMemory()) else {
+            NSLog("AppDelegate: no usable store — running without history")
+            return AppModel(
+                initialFilter: DebugOptions.initialFilter,
+                startExpanded: DebugOptions.startExpanded
+            )
+        }
+        self.store = store
+
+        let blobs = try? BlobStore(root: try ClipStore.supportDirectory())
+        if blobs == nil { NSLog("AppDelegate: no blob store — image clips disabled") }
+        self.blobs = blobs
+
+        let annotationStore = try? AnnotationStore(root: try ClipStore.supportDirectory())
+        if annotationStore == nil {
+            NSLog("AppDelegate: no annotation store — image annotation cannot be saved")
+        }
+
+        let model = AppModel(
+            store: store,
+            blobs: blobs,
+            annotationStore: annotationStore,
+            initialFilter: DebugOptions.initialFilter,
+            startExpanded: DebugOptions.startExpanded
+        )
+        model.compressions.blobs = blobs
+        model.annotations.blobs = blobs
+        model.annotations.annotations = annotationStore
+        model.annotations.thumbnails = model.thumbnails
+        let paste = PasteService(store: store, blobs: blobs) { [weak self] changeCount in
+            await self?.service?.markOwnWrite(changeCount: changeCount)
+        }
+        model.attach(paste: paste)
+
+        let refiners = ClipTypes.refiners(blobs: blobs, code: preferences.code)
+        let drains = refiners.map { refiner in
+            RefinementDrain(refiner: refiner, store: store) { [weak model] in
+                await model?.refresh()
+            }
+        }
+        self.drains = Dictionary(uniqueKeysWithValues: zip(refiners.map(\.key), drains))
+        model.kickRefiners = { for drain in drains { await drain.kick() } }
+
+        let nclip = NClipServer { [weak model] request in
+            await MainActor.run {
+                guard let model else {
+                    return WireResponse.error(
+                        WireError(code: .refused, message: "the shelf is not available")
+                    )
+                }
+                return NClipCommands.answer(request, model: model)
+            }
+        }
+        self.nclip = nclip
+
+        let service = ClipboardService(store: store, blobs: blobs) { [weak model] in
+            await model?.refresh()
+            for drain in drains { await drain.kick() }
+            guard await nclip.watcherCount > 0 else { return }
+            let newest = await MainActor.run { () -> WireClip? in
+                guard let clip = model?.newestClip else {
+                    return nil
+                }
+                return NClipCommands.wireClip(clip, index: 1)
+            }
+            if let newest { await nclip.broadcast(newest) }
+        }
+        self.service = service
+        Task {
+            if DebugOptions.seedFixture {
+                do {
+                    try await FixtureStore.seed(
+                        into: store,
+                        blobs: blobs,
+                        root: try ClipStore.supportDirectory(),
+                        copies: DebugOptions.fixtureCopies
+                    )
+                } catch {
+                    NSLog("AppDelegate: could not seed fixture store — \(error)")
+                }
+            }
+
+            // begin/end pairs, not `PerfProbe.measure`: `measure` takes a synchronous closure and cannot time an await.
+            PerfProbe.shared.begin("launch.sweepExpiredSecrets")
+            do {
+                let swept = try await store.sweepExpiredSecrets()
+                if !swept.isEmpty { NSLog("AppDelegate: dropped \(swept.count) expired secret(s)") }
+            } catch {
+                NSLog("AppDelegate: could not sweep expired secrets — \(error)")
+            }
+            PerfProbe.shared.end("launch.sweepExpiredSecrets")
+
+            PerfProbe.shared.begin("launch.firstLoad")
+            await model.refresh()
+            PerfProbe.shared.end("launch.firstLoad")
+            // After the first load, so pruning done during that load is accounted for.
+            model.collectBlobGarbage()
+            for drain in drains { await drain.kick() }
+            await service.start()
+        }
+        return model
+    }
+
+    private func drain(for key: String) -> RefinementDrain? {
+        drains[key]
+    }
+
+    // MARK: Capture studio
+
+    private func makeStudio() -> CaptureStudio? {
+        guard let support = try? ClipStore.supportDirectory() else {
+            NSLog("AppDelegate: no support directory — screen capture disabled")
+            return nil
+        }
+        return CaptureStudio(
+            storage: support.appending(path: StorageUsage.captureFolder, directoryHint: .isDirectory),
+            hotkeys: CaptureStudio.Hotkeys(
+                register: { [weak self] id, keyCode, modifiers, action in
+                    guard let self else { return false }
+                    let hotkey = self.captureHotkeys[id] ?? GlobalHotkey(id: id)
+                    self.captureHotkeys[id] = hotkey
+                    return hotkey.register(keyCode: keyCode, modifiers: modifiers, exclusive: true, action: action)
+                },
+                release: { [weak self] id in self?.captureHotkeys[id]?.unregister() },
+                conflict: { [weak self] keyCode, modifiers in
+                    self?.chordConflict(keyCode: keyCode, modifiers: modifiers)
+                }
+            ),
+            openSettings: { [weak self] in self?.settings?.showSettings(tab: .general) },
+            anchor: { [weak self] in self?.statusItem?.button },
+            onStatus: { [weak self] recording, detail in
+                guard let self else { return }
+                self.captureStatus = (recording, detail)
+                self.controller?.recordingControlsChanged()
+                self.updateStatusIcon(paused: self.preferences.isCapturePaused)
+            }
+        )
+    }
+
+    private func chordConflict(keyCode: UInt32, modifiers: UInt32) -> String? {
+        if let chord = Chord.allCases.first(where: {
+            let binding = preferences[keyPath: $0.keyPath]
+            return binding.keyCode == keyCode && binding.modifiers == modifiers
+        }) {
+            return "already \(chord.claim)"
+        }
+        let binding = HotkeyBinding(keyCode: keyCode, modifiers: modifiers, label: nil)
+        return SystemHotkeys.name(matching: binding).map { "is already used by \($0)" }
+    }
+
+    // MARK: Status item
+
+    private func installStatusItem() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+
+        let menu = NSMenu()
+        menu.addItem(
+            withTitle: "Toggle Panel",
+            action: #selector(togglePanel),
+            keyEquivalent: ""
+        ).target = self
+
+        let pause = menu.addItem(
+            withTitle: "Pause Capturing",
+            action: #selector(togglePause),
+            keyEquivalent: ""
+        )
+        pause.target = self
+        pauseMenuItem = pause
+
+        if let studio {
+            menu.addItem(.separator())
+            menu.addItem(withTitle: "Screen Capture", action: nil, keyEquivalent: "").submenu = studio.makeMenu()
+        }
+
+        menu.addItem(.separator())
+        menu.addItem(
+            withTitle: "Settings…",
+            action: #selector(openSettings),
+            keyEquivalent: ","
+        ).target = self
+        menu.addItem(.separator())
+        menu.addItem(
+            withTitle: "Quit Ochi",
+            action: #selector(NSApplication.terminate(_:)),
+            keyEquivalent: "q"
+        )
+        item.menu = menu
+        statusItem = item
+        pauseMenuItem?.state = preferences.isCapturePaused ? .on : .off
+        updateStatusIcon(paused: preferences.isCapturePaused)
+    }
+
+    private func updateStatusIcon(paused: Bool) {
+        let symbol = captureStatus.recording
+            ? "record.circle.fill"
+            : paused ? "eye.slash" : "eye"
+        statusItem?.button?.image = NSImage(
+            systemSymbolName: symbol,
+            accessibilityDescription: paused ? "Ochi (paused)" : "Ochi"
+        )
+        statusItem?.button?.appearsDisabled = paused && !captureStatus.recording
+        statusItem?.button?.title = captureStatus.detail.isEmpty ? "" : " " + captureStatus.detail
+        statusItem?.length = captureStatus.detail.isEmpty ? NSStatusItem.squareLength : NSStatusItem.variableLength
+    }
+
+    @objc private func togglePanel() {
+        controller?.toggle()
+    }
+
+    @objc private func togglePause() {
+        preferences.isCapturePaused.toggle()
+    }
+
+    @objc private func openSettings() {
+        settings?.showSettings()
+    }
+}

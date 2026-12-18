@@ -1,0 +1,1153 @@
+import AVFoundation
+import AppKit
+import CaptureCore
+import CaptureStudio
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct SettingsView: View {
+    enum Tab: String, CaseIterable, Identifiable {
+        case general
+        case shortcuts
+        case capture
+        case dictation
+        case translation
+
+        var id: String { rawValue }
+
+        var label: String {
+            switch self {
+            case .general: "General"
+            case .shortcuts: "Shortcuts"
+            case .capture: "Capture"
+            case .dictation: "Dictation"
+            case .translation: "Translation"
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .general: "gearshape"
+            case .shortcuts: "command"
+            case .capture: "camera.viewfinder"
+            case .dictation: "waveform"
+            case .translation: "globe"
+            }
+        }
+    }
+
+    enum ShortcutFamily: Int, CaseIterable, Hashable, Identifiable {
+        case control = 0
+        case command = 1
+
+        var id: Int { rawValue }
+
+        var label: String {
+            switch self {
+            case .control: "⌃⌥⇧4–8"
+            case .command: "⌘⌥⇧4–8"
+            }
+        }
+    }
+
+    enum CaptureSizeOption: String, CaseIterable, Hashable, Identifiable {
+        case small
+        case medium
+        case large
+
+        var id: String { rawValue }
+
+        var label: String { rawValue.capitalized }
+
+        var preset: Preset {
+            switch self {
+            case .small: .small
+            case .medium: .medium
+            case .large: .large
+            }
+        }
+    }
+
+    struct ShortcutRow: Identifiable, Sendable {
+        let chord: Chord
+        let label: String
+        let detail: String
+
+        var id: Chord { chord }
+
+        init(_ chord: Chord) {
+            self.chord = chord
+            label = chord.claim.prefix(1).uppercased() + chord.claim.dropFirst()
+            detail = switch chord {
+            case .panel:
+                "Opens or closes the clipboard shelf from any app."
+            case .pastePlain:
+                "Pastes plain text — OCR text for images, path for files, URL for links."
+            case .pasteFile:
+                "Writes the clip to a temporary file (PNG, .txt or source) and pastes it."
+            case .translate:
+                "Translates text or screenshot words using the first matching pair in Translation."
+            case .transcribePane:
+                "Opens the dictation pill at the notch and pastes the transcript."
+            }
+        }
+
+        static let all: [ShortcutRow] = Chord.allCases.map(ShortcutRow.init)
+    }
+
+    @Bindable var preferences: Preferences
+    @Bindable var navigation: SettingsNavigation
+    var rebindChord: (Chord, HotkeyBinding) -> Bool = { _, _ in true }
+    var storageUsage: () async -> StorageUsage = { .zero }
+    var wipeStorage: () async -> Void = {}
+    var vaultCount: () async -> Int? = { nil }
+    var eraseVault: () async -> Void = {}
+    var studio: CaptureStudio?
+
+    // Capture studio preferences stored in UserDefaults.standard
+    @AppStorage(CaptureKey.preset) private var capturePreset = "medium"
+    @AppStorage(CaptureKey.shortcutFamily) private var captureShortcutFamily = 0
+    @AppStorage(CaptureKey.folder) private var captureFolder = ""
+    @AppStorage(CaptureKey.accurateOCR) private var accurateOCR = false
+    @AppStorage(CaptureKey.drawGesture) private var drawGesture = true
+    @AppStorage(CaptureKey.videoRecordGesture) private var videoRecordGesture = true
+    @AppStorage(CaptureKey.watch) private var watchScreenshots = false
+    @AppStorage(CaptureKey.replacesOriginal) private var replaceOriginals = false
+    @AppStorage(CaptureKey.recordSound) private var recordSound = CaptureKey.recordSoundDefault
+    @AppStorage(CaptureKey.recordMic) private var recordMic = CaptureKey.recordMicDefault
+    @AppStorage(CaptureKey.recordMicDevice) private var recordMicDevice = ""
+
+    @State private var refusals: [Chord: ChordRefusal] = [:]
+    private let scanner = MenuBarScanner()
+    @State private var recordingChord: Chord?
+    @State private var hoveredChord: Chord?
+
+    @State private var isTrusted = Permissions.isTrustedForPasting
+    @State private var screenCaptureAllowed = CGPreflightScreenCaptureAccess()
+    @State private var micAuthStatus = AVCaptureDevice.authorizationStatus(for: .audio)
+
+    @State private var languages: [LanguageOption] = []
+    @State private var usage: StorageUsage?
+    @State private var isWipeArmed = false
+    @State private var vaultItems: Int?
+    @State private var isVaultEraseArmed = false
+    @State private var dictationDevices: [AudioObjects.InputDevice] = []
+    @State private var recordingMicDevices: [AVCaptureDevice] = []
+
+    var body: some View {
+        SettingsShell {
+            GlassSidebar(
+                options: Tab.allCases,
+                title: { $0.label },
+                symbol: { $0.symbol },
+                selection: $navigation.tab
+            )
+        } head: {
+            if navigation.tab == .shortcuts {
+                keyboard
+            }
+        } content: {
+            VStack(alignment: .leading, spacing: Token.Metric.settingsGroupGap) {
+                switch navigation.tab {
+                case .general:
+                    permissions
+                    behavior
+                    privacyAndSecrets
+                    storage
+                    about
+                case .shortcuts:
+                    clipboardShortcuts
+                    captureShortcuts
+                case .capture:
+                    captureAudio
+                    captureOutput
+                    captureShrinking
+                case .dictation:
+                    voiceDictation
+                case .translation:
+                    translationPairs
+                    translationPacks
+                }
+            }
+        }
+        .onAppear {
+            refreshPermissions()
+            refreshAudioDevices()
+        }
+        .onReceive(
+            NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
+        ) { _ in
+            refreshPermissions()
+            refreshAudioDevices()
+        }
+        .onReceive(
+            NotificationCenter.default.publisher(for: AVCaptureDevice.wasConnectedNotification)
+        ) { _ in
+            refreshAudioDevices()
+        }
+        .onReceive(
+            NotificationCenter.default.publisher(for: AVCaptureDevice.wasDisconnectedNotification)
+        ) { _ in
+            refreshAudioDevices()
+        }
+    }
+
+    // MARK: General
+
+    private var allPermissionsGranted: Bool {
+        isTrusted && screenCaptureAllowed && micAuthStatus == .authorized
+    }
+
+    private var permissions: some View {
+        SettingsSection(title: "Permissions") {
+            if allPermissionsGranted {
+                SettingsRow(
+                    label: "All permissions granted",
+                    detail: "Accessibility, Screen recording and Microphone are active."
+                ) {
+                    grantedBadge
+                }
+            } else {
+                SettingsRow(
+                    label: "Accessibility",
+                    detail: isTrusted
+                        ? "Auto-paste, dictation and drawing gestures are active."
+                        : "Needed to paste automatically, tap ⌃⌃ to dictate or ⇧⇧ to draw."
+                ) {
+                    if isTrusted {
+                        grantedBadge
+                    } else {
+                        ChipButton(title: "Open Settings", isPrimary: true) {
+                            Permissions.requestPastingTrust()
+                            Permissions.openAccessibilitySettings()
+                        }
+                    }
+                }
+
+                RowDivider()
+
+                SettingsRow(
+                    label: "Screen recording",
+                    detail: screenCaptureAllowed
+                        ? "Screenshots, recordings and Mac/app sound are active."
+                        : "Needed for screenshots, recordings and Mac/app sound."
+                ) {
+                    if screenCaptureAllowed {
+                        grantedBadge
+                    } else {
+                        ChipButton(title: "Open Settings") {
+                            _ = CGRequestScreenCaptureAccess()
+                            openPrivacyPane("Privacy_ScreenCapture")
+                        }
+                    }
+                }
+
+                RowDivider()
+
+                SettingsRow(
+                    label: "Microphone",
+                    detail: micAuthStatus == .authorized
+                        ? "Active for dictation and screen recordings."
+                        : "Needed for voice dictation and recording with your mic."
+                ) {
+                    microphonePermissionControl
+                }
+            }
+        }
+    }
+
+    private var behavior: some View {
+        SettingsSection(title: "Behavior") {
+            SettingsRow(
+                label: "Open at login",
+                detail: LoginItem.isSupported
+                    ? nil
+                    : "Unavailable — not running from an app bundle."
+            ) {
+                Toggle("", isOn: launchAtLoginBinding)
+                    .labelsHidden()
+                    .toggleStyle(NotchSwitchStyle())
+                    .disabled(!LoginItem.isSupported)
+            }
+
+            RowDivider()
+
+            SettingsRow(
+                label: "Paste into the app you were in",
+                detail: "Off places picked clips on the clipboard without pasting."
+            ) {
+                Toggle("", isOn: $preferences.autoPasteEnabled)
+                    .labelsHidden()
+                    .toggleStyle(NotchSwitchStyle())
+            }
+
+            RowDivider()
+
+            SettingsRow(
+                label: "Read text in images",
+                detail: "Reads copied screenshots on-device for ⌥⌘V plain paste and translation."
+            ) {
+                Toggle("", isOn: $preferences.imageTextEnabled)
+                    .labelsHidden()
+                    .toggleStyle(NotchSwitchStyle())
+            }
+
+            RowDivider()
+
+            SettingsRow(
+                label: "Pause clipboard capture",
+                detail: "Skips recording copies while paused."
+            ) {
+                Toggle("", isOn: $preferences.isCapturePaused)
+                    .labelsHidden()
+                    .toggleStyle(NotchSwitchStyle())
+            }
+        }
+    }
+
+    private var privacyAndSecrets: some View {
+        SettingsSection(title: "Privacy & Secrets") {
+            SettingsRow(
+                label: "Ignored apps",
+                detail: "Password managers are already skipped."
+            ) {
+                ChipButton(title: "Add App…", action: addIgnoredApp)
+            }
+
+            if !preferences.ignoredApps.isEmpty {
+                VStack(spacing: 0) {
+                    ForEach(preferences.ignoredApps) { app in
+                        IgnoredAppRow(app: app) { remove(app) }
+                    }
+                }
+                .padding(.top, Token.Metric.base)
+            }
+
+            RowDivider()
+
+            SettingsRow(
+                label: "Forget secrets after",
+                detail: vaultExpiryDetail
+            ) {
+                HStack(spacing: Token.Metric.base + 2) {
+                    Text(vaultExpiryValue)
+                        .font(Token.Typo.meta)
+                        .foregroundStyle(Token.Palette.boneWhite)
+                        .frame(minWidth: 32, alignment: .trailing)
+                    Stepper(
+                        "",
+                        value: $preferences.vaultExpiryHours,
+                        in: Preferences.vaultExpiryRange,
+                        step: 1
+                    )
+                    .labelsHidden()
+                }
+            }
+
+            RowDivider()
+
+            SettingsRow(
+                label: "Require Touch ID to reveal",
+                detail: "Unblurring a secret card asks for Touch ID. Pasting never prompts."
+            ) {
+                Toggle("", isOn: $preferences.requiresAuthToReveal)
+                    .labelsHidden()
+                    .toggleStyle(NotchSwitchStyle())
+            }
+
+            RowDivider()
+
+            SettingsRow(
+                label: "Erase secrets vault",
+                detail: isVaultEraseArmed
+                    ? "Cannot be undone. Deletes all Keychain secrets and their cards."
+                    : vaultCountSummary
+            ) {
+                if isVaultEraseArmed {
+                    HStack(spacing: Token.Metric.base) {
+                        ChipButton(title: "Cancel") { isVaultEraseArmed = false }
+                        ChipButton(title: "Erase", isDestructive: true) {
+                            isVaultEraseArmed = false
+                            Task {
+                                await eraseVault()
+                                vaultItems = await vaultCount()
+                            }
+                        }
+                    }
+                } else {
+                    ChipButton(title: "Erase…", isDestructive: true) { isVaultEraseArmed = true }
+                }
+            }
+        }
+        .task { vaultItems = await vaultCount() }
+    }
+
+    private var storage: some View {
+        SettingsSection(title: "Storage") {
+            SettingsRow(
+                label: "Items kept per kind",
+                detail: "Limit per kind. Favorites never count."
+            ) {
+                HStack(spacing: Token.Metric.base + 2) {
+                    Text("\(preferences.retentionPerKind)")
+                        .font(Token.Typo.meta)
+                        .foregroundStyle(Token.Palette.boneWhite)
+                        .frame(minWidth: 26, alignment: .trailing)
+                    Stepper(
+                        "",
+                        value: $preferences.retentionPerKind,
+                        in: Preferences.retentionRange,
+                        step: 10
+                    )
+                    .labelsHidden()
+                }
+            }
+
+            RowDivider()
+
+            SettingsRow(label: "Space used", detail: usageBreakdown) {
+                Text(usage.map { StorageUsage.formatted($0.total) } ?? "—")
+                    .font(Token.Typo.meta)
+                    .foregroundStyle(Token.Palette.boneWhite)
+                    .monospacedDigit()
+            }
+
+            RowDivider()
+
+            SettingsRow(
+                label: "Erase clipboard history",
+                detail: isWipeArmed
+                    ? "Cannot be undone. Favorites go too. Saved captures and vault secrets stay."
+                    : "Deletes every clip and stored image, including favorites."
+            ) {
+                if isWipeArmed {
+                    HStack(spacing: Token.Metric.base) {
+                        ChipButton(title: "Cancel") { isWipeArmed = false }
+                        ChipButton(title: "Erase", isDestructive: true) {
+                            isWipeArmed = false
+                            Task {
+                                await wipeStorage()
+                                usage = await storageUsage()
+                            }
+                        }
+                    }
+                } else {
+                    ChipButton(title: "Erase…", isDestructive: true) { isWipeArmed = true }
+                }
+            }
+        }
+        .task { usage = await storageUsage() }
+    }
+
+    private var about: some View {
+        SettingsSection(title: "About") {
+            SettingsRow(
+                label: "Version",
+                detail: AppVersion.displayString == nil
+                    ? "Running the binary directly, so there is no bundle version."
+                    : nil
+            ) {
+                Text(AppVersion.displayString ?? "Unbundled build")
+                    .font(Token.Typo.control)
+                    .foregroundStyle(
+                        AppVersion.displayString == nil
+                            ? Token.Palette.fogLow
+                            : Token.Palette.boneWhite
+                    )
+                    .textSelection(.enabled)
+            }
+        }
+    }
+
+    // MARK: Shortcuts
+
+    private var keyboard: some View {
+        KeyboardMapView(lit: KeyboardLayout.lit(by: preferences[keyPath: litChord.keyPath]))
+            .frame(maxWidth: .infinity, alignment: .center)
+            .animation(Motion.hoverOverlay, value: litChord)
+    }
+
+    private var litChord: Chord {
+        recordingChord ?? hoveredChord ?? .panel
+    }
+
+    private var clipboardShortcuts: some View {
+        SettingsSection(title: "Clipboard & Dictation") {
+            ForEach(Array(ShortcutRow.all.enumerated()), id: \.element.id) { index, row in
+                if index > 0 { RowDivider() }
+                shortcutRow(row)
+            }
+            RowDivider()
+            SettingsRow(
+                label: "Dictate with the microphone",
+                detail: "Tap ⌃ twice to start or stop and paste the transcript."
+            ) {
+                shortcutBadge("⌃⌃")
+            }
+        }
+    }
+
+    @ViewBuilder private var captureShortcuts: some View {
+        if let studio {
+            CaptureShortcutSection(
+                studio: studio,
+                captureShortcutFamily: $captureShortcutFamily,
+                drawGesture: $drawGesture,
+                videoRecordGesture: $videoRecordGesture
+            )
+        } else {
+            SettingsSection(title: "Capture & Drawing") {
+                SettingsRow(
+                    label: "Capture shortcut keys",
+                    detail: "Switch between ⌃⌥⇧4–8 and ⌘⌥⇧4–8."
+                ) {
+                    GlassSegmented(
+                        options: ShortcutFamily.allCases,
+                        title: { $0.label },
+                        selection: Binding(
+                            get: { ShortcutFamily(rawValue: captureShortcutFamily) ?? .control },
+                            set: { captureShortcutFamily = $0.rawValue }
+                        )
+                    )
+                }
+
+                RowDivider()
+
+                SettingsRow(
+                    label: "Double-tap ⌃⇧ to record video",
+                    detail: "Tap Control + Shift twice to pick an area (or click for full screen), or to stop."
+                ) {
+                    Toggle("", isOn: $videoRecordGesture)
+                        .labelsHidden()
+                        .toggleStyle(NotchSwitchStyle())
+                }
+
+                RowDivider()
+
+                SettingsRow(
+                    label: "Double-tap Shift to draw on screen",
+                    detail: "Tap ⇧ twice to draw over any window. Press Esc to close."
+                ) {
+                    Toggle("", isOn: $drawGesture)
+                        .labelsHidden()
+                        .toggleStyle(NotchSwitchStyle())
+                }
+            }
+        }
+    }
+
+    // MARK: Capture
+
+    private var captureAudio: some View {
+        SettingsSection(title: "Recording Audio") {
+            SettingsRow(
+                label: "Record Mac or app sound",
+                detail: "Captures game or app audio in region and full-screen recordings."
+            ) {
+                Toggle("", isOn: $recordSound)
+                    .labelsHidden()
+                    .toggleStyle(NotchSwitchStyle())
+            }
+
+            RowDivider()
+
+            SettingsRow(
+                label: "Record microphone",
+                detail: "Adds your voice to Mac/app sound in the saved MP4."
+            ) {
+                Toggle("", isOn: $recordMic)
+                    .labelsHidden()
+                    .toggleStyle(NotchSwitchStyle())
+            }
+
+            if recordMic {
+                RowDivider()
+
+                SettingsRow(
+                    label: "Input device",
+                    detail: micAuthStatus == .authorized
+                        ? "Microphone used for screen recordings."
+                        : "Allow Microphone access to pick a device."
+                ) {
+                    if micAuthStatus == .authorized {
+                        Picker("", selection: $recordMicDevice) {
+                            Text("System default").tag("")
+                            if !recordMicDevice.isEmpty,
+                                !recordingMicDevices.contains(where: { $0.uniqueID == recordMicDevice })
+                            {
+                                Text("Saved device (disconnected)").tag(recordMicDevice)
+                            }
+                            ForEach(recordingMicDevices, id: \.uniqueID) { device in
+                                Text(device.localizedName).tag(device.uniqueID)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(maxWidth: 190)
+                    } else {
+                        microphonePermissionControl
+                    }
+                }
+            }
+        }
+    }
+
+    private var captureOutput: some View {
+        let selectedOption = CaptureSizeOption(rawValue: capturePreset) ?? .medium
+        let selectedPreset = selectedOption.preset
+        return SettingsSection(title: "Output") {
+            SettingsRow(
+                label: "Output size",
+                detail: "\(selectedPreset.maxLongSide) px max · \(selectedPreset.fps) fps"
+            ) {
+                GlassSegmented(
+                    options: CaptureSizeOption.allCases,
+                    title: { $0.label },
+                    selection: captureSizeBinding
+                )
+            }
+
+            RowDivider()
+
+            SettingsRow(
+                label: "Save captures to",
+                detail: abbreviatedPath(Folders.output.path)
+            ) {
+                HStack(spacing: Token.Metric.base) {
+                    if !captureFolder.isEmpty {
+                        ChipButton(title: "Reset") { captureFolder = "" }
+                    }
+                    ChipButton(
+                        title: captureFolder.isEmpty
+                            ? Folders.apple.lastPathComponent
+                            : (captureFolder as NSString).lastPathComponent
+                    ) {
+                        chooseCaptureFolder()
+                    }
+                }
+            }
+
+            RowDivider()
+
+            SettingsRow(
+                label: "Accurate text recognition",
+                detail: "Slower OCR for Copy Text; better on small or noisy fonts."
+            ) {
+                Toggle("", isOn: $accurateOCR)
+                    .labelsHidden()
+                    .toggleStyle(NotchSwitchStyle())
+            }
+        }
+    }
+
+    private var captureShrinking: some View {
+        SettingsSection(title: "Shrinking") {
+            SettingsRow(
+                label: "Watch \(Folders.apple.lastPathComponent) for macOS captures",
+                detail: "Shrinks new macOS screenshots automatically and moves originals to Trash."
+            ) {
+                Toggle("", isOn: watchScreenshotsBinding)
+                    .labelsHidden()
+                    .toggleStyle(NotchSwitchStyle())
+            }
+
+            RowDivider()
+
+            SettingsRow(
+                label: "Replace originals from Finder",
+                detail: "Replaces the file instead of saving a copy when using Finder Quick Actions."
+            ) {
+                Toggle("", isOn: $replaceOriginals)
+                    .labelsHidden()
+                    .toggleStyle(NotchSwitchStyle())
+            }
+
+            if Shrink.findFFmpeg() == nil {
+                RowDivider()
+
+                SettingsRow(
+                    label: "Video shrinking",
+                    detail: "Install ffmpeg to shrink videos (images shrink natively)."
+                ) {
+                    Text(verbatim: "brew install ffmpeg")
+                        .font(Token.Typo.meta)
+                        .foregroundStyle(Token.Palette.ashMid)
+                        .textSelection(.enabled)
+                }
+            }
+        }
+    }
+
+    // MARK: Dictation
+
+    private var voiceDictation: some View {
+        SettingsSection(title: "Voice Dictation") {
+            SettingsRow(
+                label: "Input device",
+                detail: "Microphone used when tapping ⌃⌃ or the transcribe shortcut."
+            ) {
+                Picker("", selection: $preferences.transcribeInputDeviceUID) {
+                    Text("System default").tag("")
+                    if !preferences.transcribeInputDeviceUID.isEmpty,
+                        !dictationDevices.contains(where: { $0.uid == preferences.transcribeInputDeviceUID })
+                    {
+                        Text("Saved device (disconnected)").tag(preferences.transcribeInputDeviceUID)
+                    }
+                    ForEach(dictationDevices) { device in
+                        Text(device.name).tag(device.uid)
+                    }
+                }
+                .labelsHidden()
+                .frame(maxWidth: 190)
+            }
+
+            RowDivider()
+
+            SettingsRow(
+                label: "Show live transcript",
+                detail: "Previews English while speaking (~640 MB download on first use)."
+            ) {
+                Toggle("", isOn: $preferences.viz.showsLiveTranscript)
+                    .accessibilityLabel("Show live transcript")
+                    .labelsHidden()
+                    .toggleStyle(NotchSwitchStyle())
+            }
+
+            RowDivider()
+
+            SettingsRow(
+                label: "On-device models",
+                detail: "Downloaded once on first dictation. Speech never leaves this Mac."
+            ) {
+                EmptyView()
+            }
+        }
+    }
+
+    // MARK: Translation
+
+    private var translationPairs: some View {
+        SettingsSection(title: "Language Pairs") {
+            SettingsRow(
+                label: "Active pairs",
+                detail: preferences.languagePairs.isEmpty
+                    ? "Add a pair to translate text cards or use the Translate shortcut."
+                    : "↑ on a text card steps through pairs in order, then back to the original."
+            ) {
+                ChipButton(title: "Add Pair", action: addPair)
+                    .disabled(languages.isEmpty)
+                    .opacity(languages.isEmpty ? Token.Metric.disabledOpacity : 1)
+            }
+
+            if !preferences.languagePairs.isEmpty {
+                let problems = pairProblems
+                VStack(spacing: 0) {
+                    ForEach(preferences.languagePairs) { pair in
+                        LanguagePairRow(
+                            pair: pair,
+                            options: languages,
+                            canMoveUp: index(of: pair) > 0,
+                            canMoveDown: index(of: pair) < preferences.languagePairs.count - 1,
+                            problem: problems[pair.id],
+                            update: update,
+                            move: { move(pair, by: $0) },
+                            remove: { removePair(pair) }
+                        )
+                    }
+                }
+                .padding(.top, Token.Metric.base)
+            }
+        }
+        .task {
+            guard languages.isEmpty else { return }
+            languages = await LanguageOption.supported()
+        }
+    }
+
+    private var translationPacks: some View {
+        SettingsSection(title: "On-Device Translation") {
+            SettingsRow(
+                label: "Language packs",
+                detail: "Downloaded and managed by macOS on this device."
+            ) {
+                ChipButton(title: "Open System Settings…") { openTranslationLanguageSettings() }
+            }
+        }
+    }
+
+    // MARK: Shared views & bindings
+
+    private var grantedBadge: some View {
+        Label("Granted", systemImage: "checkmark")
+            .font(Token.Typo.control)
+            .foregroundStyle(Token.Palette.success)
+    }
+
+    @ViewBuilder private var microphonePermissionControl: some View {
+        switch micAuthStatus {
+        case .authorized:
+            grantedBadge
+        case .notDetermined:
+            ChipButton(title: "Allow") {
+                Task {
+                    _ = await AVCaptureDevice.requestAccess(for: .audio)
+                    refreshPermissions()
+                    refreshAudioDevices()
+                }
+            }
+        default:
+            ChipButton(title: "Open Settings") {
+                openPrivacyPane("Privacy_Microphone")
+            }
+        }
+    }
+
+    private func shortcutBadge(_ text: String) -> some View {
+        Text(text)
+            .font(Token.Typo.control)
+            .foregroundStyle(Token.Palette.fogLow)
+            .frame(
+                minWidth: Token.Metric.hotkeyFieldWidth,
+                minHeight: Token.Metric.settingsRowHeight
+            )
+    }
+
+    private var launchAtLoginBinding: Binding<Bool> {
+        Binding(
+            get: { preferences.launchAtLogin },
+            set: { preferences.launchAtLogin = LoginItem.setEnabled($0) }
+        )
+    }
+
+    private var captureSizeBinding: Binding<CaptureSizeOption> {
+        Binding(
+            get: { CaptureSizeOption(rawValue: capturePreset) ?? .medium },
+            set: { capturePreset = $0.rawValue }
+        )
+    }
+
+    private var watchScreenshotsBinding: Binding<Bool> {
+        Binding(
+            get: { watchScreenshots },
+            set: { enabled in
+                if let studio {
+                    watchScreenshots = studio.setWatchFolderEnabled(enabled)
+                } else {
+                    watchScreenshots = enabled
+                }
+            }
+        )
+    }
+
+    private var vaultExpiryValue: String {
+        preferences.vaultExpiryHours == 0 ? "Never" : "\(preferences.vaultExpiryHours)h"
+    }
+
+    private var vaultExpiryDetail: String {
+        let hours = preferences.vaultExpiryHours
+        if hours == 0 {
+            return "Detected keys and tokens stay in Keychain until you delete them."
+        }
+        let unit = hours == 1 ? "hour" : "hours"
+        return "Detected keys and tokens expire \(hours) \(unit) after being copied."
+    }
+
+    private var vaultCountSummary: String {
+        guard let vaultItems else { return "Deletes every stored Keychain secret and its card." }
+        let unit = vaultItems == 1 ? "secret" : "secrets"
+        return "\(vaultItems) \(unit) currently held in Keychain."
+    }
+
+    private var usageBreakdown: String {
+        guard let usage else { return "Clips and images on this Mac." }
+        return "Images \(StorageUsage.formatted(usage.blobs)) · "
+            + "Thumbs \(StorageUsage.formatted(usage.thumbnails)) · "
+            + "DB \(StorageUsage.formatted(usage.database)) · "
+            + "Captures \(StorageUsage.formatted(usage.capture))"
+    }
+
+    private func abbreviatedPath(_ path: String) -> String {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        if path == home { return "~" }
+        if path.hasPrefix(home + "/") {
+            return "~" + path.dropFirst(home.count)
+        }
+        return path
+    }
+
+    // MARK: Actions
+
+    private func refreshPermissions() {
+        isTrusted = Permissions.isTrustedForPasting
+        screenCaptureAllowed = CGPreflightScreenCaptureAccess()
+        micAuthStatus = AVCaptureDevice.authorizationStatus(for: .audio)
+    }
+
+    private func refreshAudioDevices() {
+        dictationDevices = AudioObjects.inputDevices()
+        if micAuthStatus == .authorized {
+            recordingMicDevices = AVCaptureDevice.DiscoverySession(
+                deviceTypes: [.microphone, .external],
+                mediaType: .audio,
+                position: .unspecified
+            ).devices
+        } else {
+            recordingMicDevices = []
+        }
+    }
+
+    private func openPrivacyPane(_ pane: String) {
+        guard let url = URL(
+            string: "x-apple.systempreferences:com.apple.preference.security?\(pane)"
+        ) else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    private func openTranslationLanguageSettings() {
+        guard let url = URL(
+            string: "x-apple.systempreferences:com.apple.Localization-Settings.extension"
+        ) else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    private func chooseCaptureFolder() {
+        let dialog = NSOpenPanel()
+        dialog.canChooseFiles = false
+        dialog.canChooseDirectories = true
+        dialog.canCreateDirectories = true
+        if dialog.runModal() == .OK, let url = dialog.url {
+            captureFolder = url.path
+        }
+    }
+
+    private func shortcutRow(_ row: ShortcutRow) -> some View {
+        let chord = row.chord
+        let binding = preferences[keyPath: chord.keyPath]
+        return SettingsRow(
+            label: row.label,
+            detail: row.detail,
+            problem: refusals[chord]?.message
+        ) {
+            HStack(spacing: Token.Metric.base) {
+                if binding != chord.fallback {
+                    ChipButton(title: "Reset") { _ = commit(chord.fallback, to: chord) }
+                }
+                HotkeyRecorder(
+                    binding: binding,
+                    fallback: chord.fallback,
+                    commit: { commit($0, to: chord) },
+                    hasProblem: refusals[chord] != nil,
+                    onRecordingChange: { setRecording($0, for: chord) }
+                )
+            }
+        }
+        .onHover { hoveredChord = $0 ? chord : (hoveredChord == chord ? nil : hoveredChord) }
+    }
+
+    private func setRecording(_ isRecording: Bool, for chord: Chord) {
+        if isRecording {
+            recordingChord = chord
+        } else if recordingChord == chord {
+            recordingChord = nil
+        }
+    }
+
+    private func commit(_ binding: HotkeyBinding, to chord: Chord) -> Bool {
+        guard let conflict = ChordConflict.resolve(
+            binding,
+            for: chord,
+            in: ChordMap(preferences),
+            captureClaim: { studio?.claim(ofKeyCode: $0.keyCode, modifiers: $0.modifiers) },
+            systemName: SystemHotkeys.name(matching:),
+            claim: { rebindChord(chord, $0) }
+        ) else {
+            refusals[chord] = nil
+            preferences[keyPath: chord.keyPath] = binding
+            return true
+        }
+        let refusal = ChordRefusal(binding: binding, conflict: conflict)
+        refusals[chord] = refusal
+        if case .unclaimable = conflict { name(refusal, on: chord) }
+        return false
+    }
+
+    private func name(_ refusal: ChordRefusal, on chord: Chord) {
+        Task { @MainActor in
+            let match = await scanner.appHolding(refusal.binding)
+            guard refusals[chord] == refusal else { return }
+            refusals[chord] = refusal.naming(match?.appName)
+        }
+    }
+
+    private func addIgnoredApp() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.application]
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.prompt = "Ignore"
+        panel.message = "Clips copied from these apps are never recorded."
+        guard panel.runModal() == .OK else { return }
+        preferences.ignoredApps = IgnoredApp.normalized(
+            preferences.ignoredApps + panel.urls.compactMap(IgnoredApp.init(appAt:))
+        )
+    }
+
+    private func remove(_ app: IgnoredApp) {
+        preferences.ignoredApps = preferences.ignoredApps.filter { $0.id != app.id }
+    }
+
+    // MARK: Language pairs
+
+    private func index(of pair: LanguagePair) -> Int {
+        preferences.languagePairs.firstIndex { $0.id == pair.id } ?? 0
+    }
+
+    private var pairProblems: [UUID: LanguagePair.Problem] {
+        LanguagePair.problems(in: preferences.languagePairs)
+    }
+
+    private func allows(_ candidate: LanguagePair) -> Bool {
+        let others = preferences.languagePairs.filter { $0.id != candidate.id }
+        return LanguagePair.problems(in: others + [candidate])[candidate.id] == nil
+    }
+
+    private func addPair() {
+        guard let pair = suggestedPair() else { return }
+        preferences.languagePairs.append(pair)
+    }
+
+    private func suggestedPair() -> LanguagePair? {
+        let offered = languages.map(\.id)
+        let preferred = [Locale.current.language.minimalIdentifier, "en"] + offered
+        for source in preferred where offered.contains(source) {
+            for target in preferred where offered.contains(target) {
+                let pair = LanguagePair(source: source, target: target)
+                if allows(pair) { return pair }
+            }
+        }
+        return nil
+    }
+
+    private func update(_ pair: LanguagePair) {
+        preferences.languagePairs = preferences.languagePairs.map {
+            $0.id == pair.id ? pair : $0
+        }
+    }
+
+    private func move(_ pair: LanguagePair, by offset: Int) {
+        var pairs = preferences.languagePairs
+        guard let from = pairs.firstIndex(where: { $0.id == pair.id }) else { return }
+        let to = from + offset
+        guard pairs.indices.contains(to) else { return }
+        pairs.swapAt(from, to)
+        preferences.languagePairs = pairs
+    }
+
+    private func removePair(_ pair: LanguagePair) {
+        preferences.languagePairs = preferences.languagePairs.filter { $0.id != pair.id }
+    }
+}
+
+private struct CaptureShortcutSection: View {
+    @ObservedObject var studio: CaptureStudio
+    @Binding var captureShortcutFamily: Int
+    @Binding var drawGesture: Bool
+    @Binding var videoRecordGesture: Bool
+
+    var body: some View {
+        SettingsSection(title: "Capture & Drawing") {
+            SettingsRow(
+                label: "Capture shortcut keys",
+                detail: studio.shortcutSummary(forFamily: captureShortcutFamily),
+                problem: studio.shortcutConflict.isEmpty ? nil : studio.shortcutConflict
+            ) {
+                GlassSegmented(
+                    options: SettingsView.ShortcutFamily.allCases,
+                    title: { $0.label },
+                    selection: Binding(
+                        get: { SettingsView.ShortcutFamily(rawValue: captureShortcutFamily) ?? .control },
+                        set: { _ = studio.setShortcutFamily($0.rawValue) }
+                    )
+                )
+            }
+
+            RowDivider()
+
+            SettingsRow(
+                label: "Double-tap ⌃⇧ to record video",
+                detail: "Tap Control + Shift twice to pick an area (or click for full screen), or to stop."
+            ) {
+                Toggle("", isOn: $videoRecordGesture)
+                    .labelsHidden()
+                    .toggleStyle(NotchSwitchStyle())
+            }
+
+            RowDivider()
+
+            SettingsRow(
+                label: "Double-tap Shift to draw on screen",
+                detail: "Tap ⇧ twice to draw over any window. Press Esc to close."
+            ) {
+                Toggle("", isOn: $drawGesture)
+                    .labelsHidden()
+                    .toggleStyle(NotchSwitchStyle())
+            }
+        }
+    }
+}
+
+private struct IgnoredAppRow: View {
+    let app: IgnoredApp
+    let remove: () -> Void
+
+    var body: some View {
+        HStack(spacing: Token.Metric.base + 2) {
+            icon
+                .frame(width: Token.Metric.appIconSize, height: Token.Metric.appIconSize)
+
+            VStack(alignment: .leading, spacing: 0) {
+                Text(app.name)
+                    .font(Token.Typo.control)
+                    .foregroundStyle(Token.Palette.boneWhite)
+                Text(app.bundleID)
+                    .font(Token.Typo.detail)
+                    .foregroundStyle(Token.Palette.fogLow)
+            }
+            .lineLimit(1)
+
+            Spacer(minLength: Token.Metric.base)
+
+            IconButton(
+                symbol: "xmark",
+                help: "Stop ignoring \(app.name)",
+                tint: Token.Palette.error,
+                action: remove
+            )
+        }
+        .frame(minHeight: Token.Metric.settingsRowHeight)
+    }
+
+    @ViewBuilder private var icon: some View {
+        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: app.bundleID) {
+            Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
+                .resizable()
+                .interpolation(.high)
+        } else {
+            Image(systemName: "questionmark.app.dashed")
+                .font(.system(size: Token.Metric.sourceIconSize))
+                .foregroundStyle(Token.Palette.fogLow)
+        }
+    }
+}
+
+extension IgnoredApp {
+    init?(appAt url: URL) {
+        guard let bundle = Bundle(url: url), let id = bundle.bundleIdentifier else { return nil }
+        // Not `FileManager.displayName`: it honours "show all filename extensions" and would append `.app`.
+        let declared = ["CFBundleDisplayName", "CFBundleName"]
+            .compactMap { bundle.object(forInfoDictionaryKey: $0) as? String }
+            .first { !$0.isEmpty }
+        let fallback = url.deletingPathExtension().lastPathComponent
+        self.init(bundleID: id, name: declared ?? fallback)
+    }
+}

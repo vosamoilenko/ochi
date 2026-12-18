@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleName</key><string>Shrink with Ochi</string>
+  <key>CFBundleIdentifier</key><string>com.ochi.quick-action</string>
+  <key>NSServices</key>
+  <array>
+    <dict>
+      <key>NSIconName</key><string>NSActionTemplate</string>
+      <key>NSMenuItem</key>
+      <dict>
+        <key>default</key><string>Shrink with Ochi</string>
+      </dict>
+      <key>NSMessage</key><string>runWorkflowAsService</string>
+      <key>NSRequiredContext</key>
+      <dict>
+        <key>NSApplicationIdentifier</key><string>com.apple.finder</string>
+      </dict>
+      <key>NSSendFileTypes</key>
+      <array>
+        <string>public.movie</string>
+        <string>public.mpeg-4</string>
+        <string>com.apple.quicktime-movie</string>
+        <string>public.avi</string>
+        <string>org.matroska.mkv</string>
+        <string>org.webmproject.webm</string>
+        <string>com.microsoft.windows-media-wmv</string>
+        <string>public.mpeg</string>
+        <string>public.image</string>
+      </array>
+    </dict>
+  </array>
+</dict></plist>
