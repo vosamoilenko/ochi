@@ -2,6 +2,31 @@
 
 A modular macOS notch companion: always-on notch eyes, clipboard shelf, screen recording with Mac/app sound and microphone, on-screen drawing, on-device voice dictation, and on-device translation — in one native Swift app.
 
+<p align="center">
+  <img src="assets/ochi-hero.gif" alt="Ochi showcase: always-on notch eyes, clipboard shelf, dual-audio screen recording, on-screen drawing, and on-device dictation" width="100%" />
+</p>
+
+<p align="center">
+  <sub><a href="assets/ochi-hero.mp4">Watch 1080p MP4</a></sub>
+</p>
+
+## Screenshots
+
+### Always-on notch eyes
+Extends the MacBook Pro notch with two subtle eyes that follow the pointer, blink naturally, and tuck away whenever the shelf, recording pill, or dictation pill opens.
+
+![Ochi always-on notch eyes](assets/screenshot-eyes.png)
+
+### Clipboard shelf
+Hover the notch or press `⌥⌘K` to open recent clips — notes, links, colors, gradients, OCR'd screenshots, syntax-highlighted code, and files.
+
+![Ochi clipboard shelf](assets/screenshot-shelf.png)
+
+### Core settings
+Five focused tabs for permissions, interactive shortcuts map, dual-audio capture defaults, on-device dictation, and translation.
+
+![Ochi settings](assets/screenshot-settings.png)
+
 ## Install
 
 Requires **Apple Silicon** and **macOS 26.0+**.
