@@ -11,7 +11,6 @@ struct SettingsView: View {
         case shortcuts
         case capture
         case dictation
-        case translation
 
         var id: String { rawValue }
 
@@ -21,7 +20,6 @@ struct SettingsView: View {
             case .shortcuts: "Shortcuts"
             case .capture: "Capture"
             case .dictation: "Dictation"
-            case .translation: "Translation"
             }
         }
 
@@ -31,7 +29,6 @@ struct SettingsView: View {
             case .shortcuts: "command"
             case .capture: "camera.viewfinder"
             case .dictation: "waveform"
-            case .translation: "globe"
             }
         }
     }
@@ -85,8 +82,6 @@ struct SettingsView: View {
                 "Pastes plain text — OCR text for images, path for files, URL for links."
             case .pasteFile:
                 "Writes the clip to a temporary file (PNG, .txt or source) and pastes it."
-            case .translate:
-                "Translates text or screenshot words using the first matching pair in Translation."
             case .transcribePane:
                 "Opens the dictation pill at the notch and pastes the transcript."
             }
@@ -126,7 +121,6 @@ struct SettingsView: View {
     @State private var screenCaptureAllowed = CGPreflightScreenCaptureAccess()
     @State private var micAuthStatus = AVCaptureDevice.authorizationStatus(for: .audio)
 
-    @State private var languages: [LanguageOption] = []
     @State private var usage: StorageUsage?
     @State private var isWipeArmed = false
     @State private var vaultItems: Int?
@@ -164,9 +158,6 @@ struct SettingsView: View {
                     captureShrinking
                 case .dictation:
                     voiceDictation
-                case .translation:
-                    translationPairs
-                    translationPacks
                 }
             }
         }
@@ -285,7 +276,7 @@ struct SettingsView: View {
 
             SettingsRow(
                 label: "Read text in images",
-                detail: "Reads copied screenshots on-device for ⌥⌘V plain paste and translation."
+                detail: "Reads copied screenshots on-device for ⌥⌘V plain paste."
             ) {
                 Toggle("", isOn: $preferences.imageTextEnabled)
                     .labelsHidden()
@@ -723,57 +714,6 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: Translation
-
-    private var translationPairs: some View {
-        SettingsSection(title: "Language Pairs") {
-            SettingsRow(
-                label: "Active pairs",
-                detail: preferences.languagePairs.isEmpty
-                    ? "Add a pair to translate text cards or use the Translate shortcut."
-                    : "↑ on a text card steps through pairs in order, then back to the original."
-            ) {
-                ChipButton(title: "Add Pair", action: addPair)
-                    .disabled(languages.isEmpty)
-                    .opacity(languages.isEmpty ? Token.Metric.disabledOpacity : 1)
-            }
-
-            if !preferences.languagePairs.isEmpty {
-                let problems = pairProblems
-                VStack(spacing: 0) {
-                    ForEach(preferences.languagePairs) { pair in
-                        LanguagePairRow(
-                            pair: pair,
-                            options: languages,
-                            canMoveUp: index(of: pair) > 0,
-                            canMoveDown: index(of: pair) < preferences.languagePairs.count - 1,
-                            problem: problems[pair.id],
-                            update: update,
-                            move: { move(pair, by: $0) },
-                            remove: { removePair(pair) }
-                        )
-                    }
-                }
-                .padding(.top, Token.Metric.base)
-            }
-        }
-        .task {
-            guard languages.isEmpty else { return }
-            languages = await LanguageOption.supported()
-        }
-    }
-
-    private var translationPacks: some View {
-        SettingsSection(title: "On-Device Translation") {
-            SettingsRow(
-                label: "Language packs",
-                detail: "Downloaded and managed by macOS on this device."
-            ) {
-                ChipButton(title: "Open System Settings…") { openTranslationLanguageSettings() }
-            }
-        }
-    }
-
     // MARK: Shared views & bindings
 
     private var grantedBadge: some View {
@@ -902,13 +842,6 @@ struct SettingsView: View {
         NSWorkspace.shared.open(url)
     }
 
-    private func openTranslationLanguageSettings() {
-        guard let url = URL(
-            string: "x-apple.systempreferences:com.apple.Localization-Settings.extension"
-        ) else { return }
-        NSWorkspace.shared.open(url)
-    }
-
     private func chooseCaptureFolder() {
         let dialog = NSOpenPanel()
         dialog.canChooseFiles = false
@@ -994,57 +927,6 @@ struct SettingsView: View {
 
     private func remove(_ app: IgnoredApp) {
         preferences.ignoredApps = preferences.ignoredApps.filter { $0.id != app.id }
-    }
-
-    // MARK: Language pairs
-
-    private func index(of pair: LanguagePair) -> Int {
-        preferences.languagePairs.firstIndex { $0.id == pair.id } ?? 0
-    }
-
-    private var pairProblems: [UUID: LanguagePair.Problem] {
-        LanguagePair.problems(in: preferences.languagePairs)
-    }
-
-    private func allows(_ candidate: LanguagePair) -> Bool {
-        let others = preferences.languagePairs.filter { $0.id != candidate.id }
-        return LanguagePair.problems(in: others + [candidate])[candidate.id] == nil
-    }
-
-    private func addPair() {
-        guard let pair = suggestedPair() else { return }
-        preferences.languagePairs.append(pair)
-    }
-
-    private func suggestedPair() -> LanguagePair? {
-        let offered = languages.map(\.id)
-        let preferred = [Locale.current.language.minimalIdentifier, "en"] + offered
-        for source in preferred where offered.contains(source) {
-            for target in preferred where offered.contains(target) {
-                let pair = LanguagePair(source: source, target: target)
-                if allows(pair) { return pair }
-            }
-        }
-        return nil
-    }
-
-    private func update(_ pair: LanguagePair) {
-        preferences.languagePairs = preferences.languagePairs.map {
-            $0.id == pair.id ? pair : $0
-        }
-    }
-
-    private func move(_ pair: LanguagePair, by offset: Int) {
-        var pairs = preferences.languagePairs
-        guard let from = pairs.firstIndex(where: { $0.id == pair.id }) else { return }
-        let to = from + offset
-        guard pairs.indices.contains(to) else { return }
-        pairs.swapAt(from, to)
-        preferences.languagePairs = pairs
-    }
-
-    private func removePair(_ pair: LanguagePair) {
-        preferences.languagePairs = preferences.languagePairs.filter { $0.id != pair.id }
     }
 }
 

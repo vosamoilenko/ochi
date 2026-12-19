@@ -24,12 +24,6 @@ struct HotkeyBinding: Equatable, Codable, Sendable {
         label: nil
     )
 
-    static let translateDefault = HotkeyBinding(
-        keyCode: UInt32(kVK_ANSI_B),
-        modifiers: UInt32(cmdKey | optionKey),
-        label: nil
-    )
-
     static let transcribePaneDefault = HotkeyBinding(
         keyCode: UInt32(kVK_ANSI_J),
         modifiers: UInt32(cmdKey | optionKey),

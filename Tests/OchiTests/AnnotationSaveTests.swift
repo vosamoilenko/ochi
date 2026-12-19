@@ -187,7 +187,6 @@ import Testing
                 blobs: blobs,
                 annotationStore: annotations,
                 derived: DerivedReadings(
-                    translations: TranslationService(),
                     reveals: RevealState(
                         vault: StubSecretVault(), requiresAuth: { false }, authenticate: { _ in true }
                     ),

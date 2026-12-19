@@ -2,7 +2,7 @@ import Carbon.HIToolbox
 
 /// No `default:` clause anywhere in this file: exhaustive switches make a new chord a compile error.
 enum Chord: CaseIterable, Sendable {
-    case panel, pastePlain, pasteFile, translate
+    case panel, pastePlain, pasteFile
     case transcribePane
 
     var claim: String {
@@ -10,7 +10,6 @@ enum Chord: CaseIterable, Sendable {
         case .panel: "opens the panel"
         case .pastePlain: "pastes the last thing you copied"
         case .pasteFile: "pastes the last thing you copied as a file"
-        case .translate: "pastes the last thing you copied, translated"
         case .transcribePane: "opens the transcribe pill"
         }
     }
@@ -20,7 +19,6 @@ enum Chord: CaseIterable, Sendable {
         case .panel: .default
         case .pastePlain: .pastePlainDefault
         case .pasteFile: .pasteFileDefault
-        case .translate: .translateDefault
         case .transcribePane: .transcribePaneDefault
         }
     }
@@ -30,7 +28,6 @@ enum Chord: CaseIterable, Sendable {
         case .panel: 1
         case .pastePlain: 2
         case .pasteFile: 3
-        case .translate: 4
         case .transcribePane: 6
         }
     }
@@ -41,14 +38,13 @@ enum Chord: CaseIterable, Sendable {
         case .panel: \.hotkey
         case .pastePlain: \.pastePlainHotkey
         case .pasteFile: \.pasteFileHotkey
-        case .translate: \.translateHotkey
         case .transcribePane: \.transcribePaneHotkey
         }
     }
 
     /// Order is load-bearing: worst fallback first, panel last. An array rather than `allCases`, so reordering the cases cannot change it.
     static let installOrder: [Chord] = [
-        .pastePlain, .pasteFile, .translate,
+        .pastePlain, .pasteFile,
         .transcribePane, .panel
     ]
 }

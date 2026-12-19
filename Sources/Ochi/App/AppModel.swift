@@ -45,7 +45,6 @@ final class AppModel {
         if isExpanded != state.isExpanded {
             isExpanded = state.isExpanded
             if isExpanded {
-                detectLanguages()
                 renderAnnotations()
             }
         }
@@ -98,7 +97,6 @@ final class AppModel {
 
     let derived: DerivedReadings
 
-    var translations: TranslationService { derived.translations }
     var reveals: RevealState { derived.reveals }
     var compressions: ImageCompressionService { derived.compressions }
     var annotations: AnnotationRenderService { derived.annotations }
@@ -153,15 +151,6 @@ final class AppModel {
         // `clips`, not `visibleClips`: a filtered-out row still exists, and its external edit must survive.
         if let id = externalEditClipID, !clips.contains(where: { $0.id == id }) {
             endExternalEdit()
-        }
-        detectLanguages()
-    }
-
-    private func detectLanguages() {
-        guard state.isExpanded, !translations.pairs.isEmpty else { return }
-        for clip in visibleClips where clip.kind == .text && !clip.isVaulted {
-            guard let text = clip.text, !text.isEmpty else { continue }
-            translations.detect(clip.id, text: text)
         }
     }
 
@@ -341,16 +330,8 @@ final class AppModel {
         withAnimation(Motion.contentFade) {
             variantOverrides[clip.id] = target.id
         }
-        startTranslation(clip, variant: target)
         startCompression(clip, variant: target)
         startAnnotationRender(clip)
-    }
-
-    private func startTranslation(_ clip: Clip, variant: ClipVariant?) {
-        guard let text = clip.text, !text.isEmpty,
-              let pair = TextClipType.pair(for: variant)
-        else { return }
-        translations.translate(clip: clip.id, text: text, pair: pair)
     }
 
     private func startCompression(_ clip: Clip, variant: ClipVariant?) {
@@ -360,7 +341,6 @@ final class AppModel {
         compressions.compress(clip: clip, optimization: optimization)
     }
 
-    /// The kind guard is load-bearing: a translated text card's variant id is also a UUID.
     func compression(for clip: Clip) -> ImageCompressionService.State? {
         guard clip.kind == .image,
               let optimization = ImageClipType.optimization(for: variant(for: clip))
@@ -384,11 +364,6 @@ final class AppModel {
     func annotationCount(for clip: Clip) -> Int? {
         guard clip.kind == .image else { return nil }
         return annotations.itemCount(clip: clip)
-    }
-
-    func translation(for clip: Clip) -> TranslationService.State? {
-        guard let pair = TextClipType.pair(for: variant(for: clip)) else { return nil }
-        return translations.state(clip: clip.id, pair: pair, stamp: clip.textStamp)
     }
 
     func cycleVariantSelected(_ move: VariantMove) {
@@ -1247,19 +1222,6 @@ final class AppModel {
 
     func pasteFileFront() {
         pasteFront(mode: .pasteAsFile)
-    }
-
-    func translateFront() {
-        guard let clip = newestClip else {
-            NSSound.beep()
-            return
-        }
-        let target = NSWorkspace.shared.frontmostApplication
-        bumpRecency(of: clip)
-
-        Task {
-            reportChord(await paste?.deliverTranslation(clip, to: target))
-        }
     }
 
     private func bumpRecency(of clip: Clip) {

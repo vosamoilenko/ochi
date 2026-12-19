@@ -253,7 +253,6 @@ struct ImageCompressionServiceTests {
             #expect(await wait { service.originalInfo(clip: kept) != nil })
 
             let derived = DerivedReadings(
-                translations: TranslationService(),
                 reveals: RevealState(
                     vault: StubSecretVault(), requiresAuth: { false }, authenticate: { _ in true }
                 ),

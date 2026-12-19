@@ -25,7 +25,7 @@ import Testing
         #expect(Chord.panel.hotkeyID == 1)
         #expect(Chord.pastePlain.hotkeyID == 2)
         #expect(Chord.pasteFile.hotkeyID == 3)
-        #expect(Chord.translate.hotkeyID == 4)
+        #expect(Chord.transcribePane.hotkeyID == 6)
     }
 
     @Test @MainActor func everyChordHasADistinctKeyPath() {
@@ -46,10 +46,6 @@ import Testing
             (
                 .pasteFile, .pasteFileDefault,
                 "⌃⌥⌘V already pastes the last thing you copied as a file."
-            ),
-            (
-                .translate, .translateDefault,
-                "⌥⌘B already pastes the last thing you copied, translated."
             ),
             (.transcribePane, .transcribePaneDefault, "⌥⌘J already opens the transcribe pill.")
         ]

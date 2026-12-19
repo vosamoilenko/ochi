@@ -87,9 +87,6 @@ import Testing
     }
 
     @Test func aVaultedClipOffersNoVariants() {
-        let savedPairs = TranslationService.shared.pairsOverride
-        TranslationService.shared.pairsOverride = [LanguagePair(source: "de", target: "en")]
-        defer { TranslationService.shared.pairsOverride = savedPairs }
         let clip = Clip(
             id: UUID(),
             kind: .text,
