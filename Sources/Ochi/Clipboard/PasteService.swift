@@ -34,8 +34,6 @@ final class PasteService {
 
     private static let imageTextPoll: Duration = .milliseconds(100)
 
-    private static let translationDeadline: Duration = .seconds(3.0)
-
     private static let compressionDeadline: Duration = .seconds(4.0)
 
     /// No signal says the target read ⌘V: too short pastes the restored clip, too long gives the user's own ⌘V the chord's text.
@@ -119,45 +117,6 @@ final class PasteService {
                 colorFormat: colorFormat,
                 to: board
             )
-        }
-    }
-
-    func deliverTranslation(_ clip: Clip, to target: NSRunningApplication?) async -> Outcome {
-        guard let source = await translationSource(for: clip),
-              let pair = firstApplicablePair(for: source),
-              let resolve = awaitTranslation,
-              let translated = await resolve(clip.id, source, pair),
-              !translated.isEmpty
-        else { return .unavailable }
-        return await deliver(mode: .plainPaste, to: target) { board in
-            board.clearContents()
-            board.setString(translated, forType: .string)
-            return true
-        }
-    }
-
-    private func translationSource(for clip: Clip) async -> String? {
-        guard clip.kind == .image else {
-            guard let text = clip.text, !text.isEmpty else { return nil }
-            return text
-        }
-        return await imageText(for: clip)
-    }
-
-    private func imageText(for clip: Clip) async -> String? {
-        guard clip.kind == .image else { return nil }
-        if let stamped = clip.imageText { return stamped.isEmpty ? nil : stamped }
-        guard let resolve = awaitImageText, let text = await resolve(clip.id), !text.isEmpty else {
-            return nil
-        }
-        return text
-    }
-
-    private func firstApplicablePair(for text: String) -> LanguagePair? {
-        let language = LanguageDetector.language(of: text)
-        return TranslationService.shared.pairs.first { pair in
-            guard let language else { return true }
-            return TranslationService.matches(language, pair.source)
         }
     }
 
@@ -425,7 +384,6 @@ final class PasteService {
             PasteOptions(
                 plainOnly: plainOnly,
                 variant: variant,
-                pair: TextClipType.pair(for: variant),
                 optimization: clip.kind == .image
                     ? ImageClipType.optimization(for: variant)
                     : nil,
@@ -433,7 +391,6 @@ final class PasteService {
                 blobs: blobs,
                 awaitVaulted: awaitVaulted,
                 awaitImageText: awaitImageText,
-                awaitTranslation: awaitTranslation,
                 awaitCompressed: awaitCompressed,
                 awaitAnnotated: awaitAnnotated
             )
@@ -466,31 +423,6 @@ final class PasteService {
             }
             // One last read: the drain may have landed inside the final sleep.
             return try? await store.imageText(for: id)
-        }
-    }
-
-    private var awaitTranslation: (@Sendable (UUID, String, LanguagePair) async -> String?)? {
-        let deadline = Self.translationDeadline
-        let poll = Self.imageTextPoll
-        return { id, text, pair in
-            guard !text.isEmpty else { return nil }
-            // Stamped once, outside the loop: the poll must ask for the reading of this text, not whatever the clip holds at the deadline.
-            let stamp = SourceStamp(text)
-            let giveUpAt = ContinuousClock.now.advanced(by: deadline)
-            var state = await MainActor.run {
-                TranslationService.shared.translate(clip: id, text: text, pair: pair)
-            }
-            while ContinuousClock.now < giveUpAt {
-                switch state {
-                case .done(let translated): return translated
-                case .failed, .needsDownload: return nil
-                case .running: try? await Task.sleep(for: poll)
-                }
-                state = await MainActor.run {
-                    TranslationService.shared.state(clip: id, pair: pair, stamp: stamp)
-                } ?? .running
-            }
-            return state.text
         }
     }
 

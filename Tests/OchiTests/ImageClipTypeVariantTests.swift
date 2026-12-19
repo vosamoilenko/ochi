@@ -45,7 +45,6 @@ struct ImageClipTypeVariantTests {
             variant: { _ in variant },
             colorFormat: { _ in .hex },
             colorText: { _ in "" },
-            translation: { _ in nil },
             compression: { _ in compression },
             isPointingAtFormatLabel: false,
             onFormatLabelHover: { _ in }
@@ -354,7 +353,6 @@ struct ImageClipTypeVariantTests {
             variant: { _ in nil },
             colorFormat: { _ in .hex },
             colorText: { _ in "" },
-            translation: { _ in nil },
             annotationCount: { _ in 4 },
             isPointingAtFormatLabel: false,
             onFormatLabelHover: { _ in },

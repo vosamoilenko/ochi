@@ -11,7 +11,7 @@ import Testing
     }
 
     @Test func settingsShowsOnlyCoreTabs() {
-        #expect(SettingsView.Tab.allCases == [.general, .shortcuts, .capture, .dictation, .translation])
+        #expect(SettingsView.Tab.allCases == [.general, .shortcuts, .capture, .dictation])
     }
 
     @Test func everyChordHasExactlyOneRow() {

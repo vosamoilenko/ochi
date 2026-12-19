@@ -90,73 +90,6 @@ import Testing
     }
 }
 
-@Suite struct LanguagePairTests {
-    private func pair(_ source: String, _ target: String) -> LanguagePair {
-        LanguagePair(source: source, target: target)
-    }
-
-    @Test func keepsTheUsersOrderAndTrims() {
-        let normalized = LanguagePair.normalized([
-            pair(" uk ", "en"),
-            pair("de", " en ")
-        ])
-        #expect(normalized.map(\.source) == ["uk", "de"])
-        #expect(normalized.first?.target == "en")
-    }
-
-    @Test func dropsSelfReferentialPairs() {
-        #expect(LanguagePair.normalized([pair("en", "EN")]).isEmpty)
-    }
-
-    @Test func dropsEmptyEnds() {
-        #expect(LanguagePair.normalized([pair("", "en"), pair("de", "  ")]).isEmpty)
-    }
-
-    @Test func problemsNameTheRowsNormalizeWouldDrop() {
-        let first = pair("de", "en")
-        let duplicate = pair("DE", "EN")
-        let same = pair("en", "en")
-        let fine = pair("de", "uk")
-        let problems = LanguagePair.problems(in: [first, duplicate, same, fine])
-        #expect(problems[first.id] == nil)
-        #expect(problems[fine.id] == nil)
-        #expect(problems[duplicate.id] == .duplicate)
-        #expect(problems[same.id] == .selfReferential)
-    }
-
-    @Test func trimmedKeepsRowsThatWillBeIgnored() {
-        let kept = LanguagePair.trimmed([pair(" de ", "en"), pair("de", "en"), pair("en", "en")])
-        #expect(kept.count == 3)
-        #expect(kept.first?.source == "de")
-    }
-
-    @Test func dedupesCaseInsensitivelyKeepingTheFirst() {
-        let first = pair("de", "en")
-        let normalized = LanguagePair.normalized([first, pair("uk", "en"), pair("DE", "EN")])
-        #expect(normalized.count == 2)
-        #expect(normalized.first?.id == first.id)
-        #expect(normalized.map(\.source) == ["de", "uk"])
-    }
-
-    @Test func theLabelIsTheTargetsShortCode() {
-        #expect(pair("en", "pt-BR").label == "PT")
-        #expect(pair("de", "en").label == "EN")
-    }
-
-    @Test func aPayloadWithoutAnIDStillDecodes() throws {
-        let json = Data(#"{"source":"de","target":"en"}"#.utf8)
-        let decoded = try JSONDecoder().decode(LanguagePair.self, from: json)
-        #expect(decoded.source == "de")
-        #expect(decoded.target == "en")
-    }
-
-    @Test func anUnknownFieldDoesNotFailTheWholeList() throws {
-        let json = Data(#"[{"source":"de","target":"en","tone":"formal"}]"#.utf8)
-        let decoded = try JSONDecoder().decode([LanguagePair].self, from: json)
-        #expect(decoded.map(\.target) == ["en"])
-    }
-}
-
 @Suite struct GlassSettingsTests {
     @Test func theSeamNeverGoesNegative() {
         var glass = GlassSettings()
@@ -560,52 +493,6 @@ final class MemoryDefaults: UserDefaults {
             IgnoredApp(bundleID: "com.example.app", name: "Example")
         ]
         #expect(Preferences(defaults: defaults).ignoredApps.map(\.bundleID) == ["com.example.app"])
-    }
-
-    @Test func languagePairsAreNotSortedOnWrite() {
-        let (preferences, _) = makePreferences()
-        preferences.languagePairs = [
-            LanguagePair(source: "uk", target: "en"),
-            LanguagePair(source: "de", target: "en")
-        ]
-        #expect(preferences.languagePairs.map(\.source) == ["uk", "de"])
-    }
-
-    @Test func languagePairsKeepARowCardsWillIgnore() {
-        let (preferences, _) = makePreferences()
-        preferences.languagePairs = [
-            LanguagePair(source: "de", target: "en"),
-            LanguagePair(source: "de", target: "en"),
-            LanguagePair(source: "en", target: "en")
-        ]
-        #expect(preferences.languagePairs.count == 3)
-        #expect(LanguagePair.normalized(preferences.languagePairs).count == 1)
-    }
-
-    @Test func languagePairsSurviveARelaunch() {
-        let defaults = MemoryDefaults()
-        Preferences(defaults: defaults).languagePairs = [
-            LanguagePair(source: "uk", target: "en"),
-            LanguagePair(source: "de", target: "en")
-        ]
-        let reopened = Preferences(defaults: defaults).languagePairs
-        #expect(reopened.map(\.source) == ["uk", "de"])
-        #expect(reopened.map(\.target) == ["en", "en"])
-    }
-
-    @Test func languagePairsKeepIgnoredRowsAcrossARelaunch() {
-        let defaults = MemoryDefaults()
-        Preferences(defaults: defaults).languagePairs = [
-            LanguagePair(source: "de", target: "en"),
-            LanguagePair(source: "de", target: "en"),
-            LanguagePair(source: "en", target: "en")
-        ]
-        #expect(Preferences(defaults: defaults).languagePairs.count == 3)
-    }
-
-    @Test func languagePairsStartEmpty() {
-        let (preferences, _) = makePreferences()
-        #expect(preferences.languagePairs.isEmpty)
     }
 
     @Test func theVaultStartsWithADayOfExpiryAndNoPrompt() {

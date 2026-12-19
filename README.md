@@ -1,6 +1,6 @@
 # Ochi
 
-A modular macOS notch companion: always-on notch eyes, clipboard shelf, screen recording with Mac/app sound and microphone, on-screen drawing, on-device voice dictation, and on-device translation — in one native Swift app.
+A modular macOS notch companion: always-on notch eyes, clipboard shelf, screen recording with Mac/app sound and microphone, on-screen drawing, and on-device voice dictation — in one native Swift app.
 
 <p align="center">
   <img src="assets/ochi-hero.gif" alt="Ochi showcase: always-on notch eyes, clipboard shelf, dual-audio screen recording, on-screen drawing, and on-device dictation" width="100%" />
@@ -23,7 +23,7 @@ Hover the notch or press `⌥⌘K` to open recent clips — notes, links, colors
 ![Ochi clipboard shelf](assets/screenshot-shelf.png)
 
 ### Core settings
-Five focused tabs for permissions, interactive shortcuts map, dual-audio capture defaults, on-device dictation, and translation.
+Four focused tabs for permissions, interactive shortcuts map, dual-audio capture defaults, and on-device dictation.
 
 ![Ochi settings](assets/screenshot-settings.png)
 
@@ -41,7 +41,6 @@ Optional: `brew install ffmpeg` enables video shrinking (recordings and image sh
 Open **Settings…** from the eye icon in the menu bar:
 1. **General → Permissions** — grant Accessibility, Screen recording, and Microphone.
 2. **General → Behavior** — switch on **Open at login**.
-3. **Translation** — add your language pairs (Apple's on-device packs download on first use).
 
 ## Features & Shortcuts
 
@@ -58,7 +57,7 @@ Open **Settings…** from the eye icon in the menu bar:
 | `⌃⌥⇧7` | Copy text from a screen region (OCR) |
 | `⌃⌥⇧8` | Repeat last screenshot region |
 
-All speech transcription, OCR, and translation run **100% on-device**.
+All speech transcription and OCR run **100% on-device**.
 
 ## Modules
 
@@ -68,7 +67,7 @@ Sources/OchiEyes           # always-on notch eyes (pointer gaze, blink, recordin
 Sources/CaptureCore        # shrink, watcher, OCR, movie export
 Sources/CaptureStudio      # ScreenCaptureKit recording, region picker, draw overlay, Director
 Sources/OchiWire           # local IPC wire protocol
-Sources/Ochi               # host app: shelf, dictation, translation, settings
+Sources/Ochi               # host app: shelf, dictation, settings
 Sources/ochi-cli           # bundled command-line client (`ochi`)
 ```
 

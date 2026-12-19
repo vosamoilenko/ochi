@@ -226,7 +226,6 @@ struct ClipTile: View, Equatable {
             variant: model.variant(for:),
             colorFormat: model.colorFormat(for:),
             colorText: model.colorText(for:),
-            translation: model.translation(for:),
             compression: model.compression(for:),
             annotationCount: model.annotationCount(for:),
             isPointingAtFormatLabel: isPointingAtFormatLabel,

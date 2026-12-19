@@ -7,7 +7,7 @@ import Testing
 @Suite("Keyboard layout")
 struct KeyboardLayoutTests {
     private static let allDefaults: [HotkeyBinding] = [
-        .default, .pastePlainDefault, .pasteFileDefault, .translateDefault
+        .default, .pastePlainDefault, .pasteFileDefault, .transcribePaneDefault
     ]
 
     @Test func everyDefaultLightsItsOwnCap() {

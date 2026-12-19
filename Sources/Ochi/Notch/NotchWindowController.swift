@@ -17,7 +17,6 @@ final class NotchWindowController {
                 case .panel: self.toggle()
                 case .pastePlain: self.model.pastePlainFront()
                 case .pasteFile: self.model.pasteFileFront()
-                case .translate: self.model.translateFront()
                 case .transcribePane: self.pill?.toggle()
                 }
             })

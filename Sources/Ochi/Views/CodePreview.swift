@@ -36,7 +36,6 @@ struct CodePreview: View {
             } else {
                 TextTileBody(
                     text: Self.cardSample.plainClip.text ?? "",
-                    isPending: false,
                     shelf: shelf
                 )
             }

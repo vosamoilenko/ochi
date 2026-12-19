@@ -119,16 +119,6 @@ final class Preferences {
         }
     }
 
-    var languagePairs: [LanguagePair] {
-        didSet {
-            let stored = LanguagePair.trimmed(languagePairs)
-            if stored != languagePairs { languagePairs = stored; return }
-            guard stored != oldValue else { return }
-            writeEncoded(stored, Key.languagePairs)
-            flush()
-        }
-    }
-
     var imageOptimizations: [ImageOptimization] {
         didSet {
             let stored = ImageOptimization.clamped(imageOptimizations)
@@ -167,14 +157,6 @@ final class Preferences {
         didSet {
             guard pasteFileHotkey != oldValue else { return }
             writeEncoded(pasteFileHotkey, Key.pasteFileHotkey)
-            flush()
-        }
-    }
-
-    var translateHotkey: HotkeyBinding {
-        didSet {
-            guard translateHotkey != oldValue else { return }
-            writeEncoded(translateHotkey, Key.translateHotkey)
             flush()
         }
     }
@@ -340,9 +322,6 @@ final class Preferences {
         hasSeenWelcome = defaults.bool(forKey: Key.seenWelcome)
         launchAtLogin = defaults.bool(forKey: Key.launchAtLogin)
         ignoredApps = IgnoredApp.normalized(Self.decode([IgnoredApp].self, defaults, Key.ignoredApps) ?? [])
-        languagePairs = LanguagePair.trimmed(
-            Self.decode([LanguagePair].self, defaults, Key.languagePairs) ?? []
-        )
         imageOptimizations = ImageOptimization.clamped(
             Self.decode([ImageOptimization].self, defaults, Key.imageOptimizations)
                 ?? ImageOptimization.defaults
@@ -353,8 +332,6 @@ final class Preferences {
             ?? .pastePlainDefault
         pasteFileHotkey = Self.decode(HotkeyBinding.self, defaults, Key.pasteFileHotkey)
             ?? .pasteFileDefault
-        translateHotkey = Self.decode(HotkeyBinding.self, defaults, Key.translateHotkey)
-            ?? .translateDefault
         transcribePaneHotkey = Self.decode(HotkeyBinding.self, defaults, Key.transcribePaneHotkey)
             ?? .transcribePaneDefault
         transcribeInputDeviceUID = defaults.string(forKey: Key.transcribeInputDeviceUID) ?? ""
@@ -396,14 +373,12 @@ final class Preferences {
         static let retention = "retentionPerKind"
         static let undoDepth = "undoDepth"
         static let ignoredApps = "ignoredApps"
-        static let languagePairs = "languagePairs"
         static let imageOptimizations = "imageOptimizations"
         static let annotationToolState = "annotationToolState"
         static let hotkey = "hotkeyBinding"
         /// A new key, not a rename of `screenTextHotkeyBinding`: reusing it would turn a returning user's saved chord into the paste chord.
         static let pastePlainHotkey = "pastePlainHotkeyBinding"
         static let pasteFileHotkey = "pasteFileHotkeyBinding"
-        static let translateHotkey = "translateHotkeyBinding"
         static let transcribePaneHotkey = "transcribePaneHotkeyBinding"
         static let transcribeInputDeviceUID = "transcribeInputDeviceUID"
         static let seenWelcome = "hasSeenWelcome"

@@ -17,7 +17,7 @@ import Testing
     @Test func anInternalClashWinsOverASystemClash() {
         let conflict = ChordConflict.resolve(
             Self.pastePlain,
-            for: .translate,
+            for: .pasteFile,
             in: .defaults,
             systemName: { _ in "Spotlight search" },
             claim: Self.refuses
@@ -28,7 +28,7 @@ import Testing
     @Test func aCaptureChordWinsOverASystemClash() {
         let conflict = ChordConflict.resolve(
             unclaimedChord,
-            for: .translate,
+            for: .pasteFile,
             in: .defaults,
             captureClaim: { _ in "takes a screenshot" },
             systemName: { _ in "Spotlight search" },
@@ -40,7 +40,7 @@ import Testing
     @Test func aSystemClashWinsOverRegistrationFailure() {
         let conflict = ChordConflict.resolve(
             unclaimedChord,
-            for: .translate,
+            for: .pasteFile,
             in: .defaults,
             systemName: { _ in "Spotlight search" },
             claim: Self.refuses
@@ -51,7 +51,7 @@ import Testing
     @Test func registrationFailureIsTheLastWordWhenNoOneAboveItAnswers() {
         let conflict = ChordConflict.resolve(
             unclaimedChord,
-            for: .translate,
+            for: .pasteFile,
             in: .defaults,
             systemName: Self.noSystemMatch,
             claim: Self.refuses
@@ -62,7 +62,7 @@ import Testing
     @Test func aFreeChordIsNoConflictAtAll() {
         let conflict = ChordConflict.resolve(
             unclaimedChord,
-            for: .translate,
+            for: .pasteFile,
             in: .defaults,
             systemName: Self.noSystemMatch,
             claim: Self.grants
@@ -93,7 +93,7 @@ import Testing
         ]
         let conflict = ChordConflict.resolve(
             spotlight,
-            for: .translate,
+            for: .pasteFile,
             in: .defaults,
             systemName: { SystemHotkeys.decode(disabled, matching: $0) },
             claim: Self.grants

@@ -47,8 +47,7 @@ import Testing
     private static var context: CardContext { context(variant: nil) }
 
     private static func context(
-        variant: ClipVariant? = nil,
-        translation: TranslationService.State? = nil
+        variant: ClipVariant? = nil
     ) -> CardContext {
         CardContext(
             shelf: ShelfSettings(),
@@ -56,7 +55,6 @@ import Testing
             variant: { _ in variant },
             colorFormat: { _ in .hex },
             colorText: { $0.colorHex ?? "" },
-            translation: { _ in translation },
             isPointingAtFormatLabel: false,
             onFormatLabelHover: { _ in }
         )

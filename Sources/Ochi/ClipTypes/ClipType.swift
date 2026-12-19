@@ -64,7 +64,6 @@ struct CardContext {
     let variant: (Clip) -> ClipVariant?
     let colorFormat: (Clip) -> ColorFormat
     let colorText: (Clip) -> String
-    let translation: (Clip) -> TranslationService.State?
     /// `var`, not `let`: a `let` with a default value is dropped from the synthesised memberwise initialiser.
     var compression: (Clip) -> ImageCompressionService.State? = { _ in nil }
     /// `var` for the memberwise-initialiser default, as `compression`.
@@ -84,39 +83,33 @@ struct CardContext {
 struct PasteOptions {
     let plainOnly: Bool
     let variant: ClipVariant?
-    let pair: LanguagePair?
     let optimization: ImageOptimization?
     let colorFormat: ColorFormat
     let blobs: BlobStore?
     /// Absent means the vault cannot be read; the masked `previewText` is never a fallback.
     let awaitVaulted: (@Sendable (UUID) async -> String?)?
     let awaitImageText: (@Sendable (UUID) async -> String?)?
-    let awaitTranslation: (@Sendable (UUID, String, LanguagePair) async -> String?)?
     let awaitCompressed: (@Sendable (UUID, String, ImageOptimization) async -> Data?)?
     let awaitAnnotated: (@Sendable (UUID, String) async -> Data?)?
 
     init(
         plainOnly: Bool,
         variant: ClipVariant? = nil,
-        pair: LanguagePair? = nil,
         optimization: ImageOptimization? = nil,
         colorFormat: ColorFormat = .hex,
         blobs: BlobStore? = nil,
         awaitVaulted: (@Sendable (UUID) async -> String?)? = nil,
         awaitImageText: (@Sendable (UUID) async -> String?)? = nil,
-        awaitTranslation: (@Sendable (UUID, String, LanguagePair) async -> String?)? = nil,
         awaitCompressed: (@Sendable (UUID, String, ImageOptimization) async -> Data?)? = nil,
         awaitAnnotated: (@Sendable (UUID, String) async -> Data?)? = nil
     ) {
         self.plainOnly = plainOnly
         self.variant = variant
-        self.pair = pair
         self.optimization = optimization
         self.colorFormat = colorFormat
         self.blobs = blobs
         self.awaitVaulted = awaitVaulted
         self.awaitImageText = awaitImageText
-        self.awaitTranslation = awaitTranslation
         self.awaitCompressed = awaitCompressed
         self.awaitAnnotated = awaitAnnotated
     }
