@@ -318,11 +318,32 @@ struct SettingsView: View {
 
                 SettingsRow(
                     label: "Keyboard presses",
-                    detail: "Shows keys, shortcuts and modifier taps like ⌃⌃ at the bottom of the screen."
+                    detail: "Shows keys, shortcuts and modifier taps like ⌃⌃ on screen."
                 ) {
                     Toggle("", isOn: $preferences.inputOverlay.showsKeys)
                         .labelsHidden()
                         .toggleStyle(NotchSwitchStyle())
+                }
+
+                if preferences.inputOverlay.showsKeys {
+                    RowDivider()
+
+                    HStack(alignment: .center, spacing: Token.Metric.settingsSectionGap) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Key overlay position")
+                                .font(Token.Typo.control)
+                                .foregroundStyle(Token.Palette.boneWhite)
+                            Text("\(preferences.inputOverlay.position.label) of the active display.")
+                                .font(Token.Typo.detail)
+                                .foregroundStyle(Token.Palette.fogLow)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+
+                        Spacer(minLength: Token.Metric.settingsSectionGap)
+
+                        InputOverlayPositionPicker(selection: $preferences.inputOverlay.position)
+                    }
+                    .padding(.vertical, Token.Metric.base)
                 }
 
                 RowDivider()
@@ -970,6 +991,83 @@ struct SettingsView: View {
 
     private func remove(_ app: IgnoredApp) {
         preferences.ignoredApps = preferences.ignoredApps.filter { $0.id != app.id }
+    }
+}
+
+private struct InputOverlayPositionPicker: View {
+    @Binding var selection: InputOverlayPosition
+    @State private var hovered: InputOverlayPosition?
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Token.Palette.slateSink)
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Token.Palette.hairlineHover, lineWidth: 1)
+
+            // Hardware notch cue at top center
+            VStack {
+                UnevenRoundedRectangle(
+                    topLeadingRadius: 0,
+                    bottomLeadingRadius: 3,
+                    bottomTrailingRadius: 3,
+                    topTrailingRadius: 0,
+                    style: .continuous
+                )
+                .fill(Token.Palette.hairlineHover)
+                .frame(width: 22, height: 5)
+                Spacer()
+            }
+
+            VStack {
+                HStack {
+                    slot(.topLeft)
+                    Spacer()
+                    slot(.topRight)
+                }
+                Spacer()
+                HStack {
+                    slot(.bottomLeft)
+                    Spacer()
+                    slot(.bottomCenter)
+                    Spacer()
+                    slot(.bottomRight)
+                }
+            }
+            .padding(7)
+        }
+        .frame(width: 108, height: 64)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Key overlay position")
+    }
+
+    private func slot(_ position: InputOverlayPosition) -> some View {
+        let isSelected = selection == position
+        let isHovered = hovered == position
+        return Button {
+            withAnimation(Motion.hoverOverlay) { selection = position }
+        } label: {
+            RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                .fill(
+                    isSelected
+                        ? Token.Palette.amberPin
+                        : isHovered
+                            ? Token.Palette.boneWhite.opacity(0.45)
+                            : Token.Palette.hairlineHover
+                )
+                .frame(width: 22, height: 9)
+                .padding(3)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(position.label)
+        .accessibilityLabel(position.label)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .onHover { hovering in
+            withAnimation(Motion.hoverOverlay) {
+                hovered = hovering ? position : (hovered == position ? nil : hovered)
+            }
+        }
     }
 }
 

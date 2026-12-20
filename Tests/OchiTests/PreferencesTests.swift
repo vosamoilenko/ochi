@@ -547,12 +547,19 @@ final class MemoryDefaults: UserDefaults {
         #expect(preferences.inputOverlay.mode == .off)
         #expect(preferences.inputOverlay.showsKeys == true)
         #expect(preferences.inputOverlay.showsClicks == true)
+        #expect(preferences.inputOverlay.position == .bottomRight)
 
-        preferences.inputOverlay = InputOverlaySettings(mode: .always, showsKeys: true, showsClicks: false)
+        preferences.inputOverlay = InputOverlaySettings(
+            mode: .always,
+            showsKeys: true,
+            showsClicks: false,
+            position: .topLeft
+        )
         let reopened = Preferences(defaults: defaults)
         #expect(reopened.inputOverlay.mode == .always)
         #expect(reopened.inputOverlay.showsKeys == true)
         #expect(reopened.inputOverlay.showsClicks == false)
+        #expect(reopened.inputOverlay.position == .topLeft)
     }
 
     @Test func exclusionsAlwaysIncludeTheBuiltInFloor() {

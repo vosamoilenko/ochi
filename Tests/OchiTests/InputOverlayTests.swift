@@ -29,6 +29,7 @@ import Testing
         #expect(decoded.mode == .always)
         #expect(decoded.showsKeys == true)
         #expect(decoded.showsClicks == true)
+        #expect(decoded.position == .bottomRight)
     }
 }
 
@@ -46,13 +47,30 @@ import Testing
         )
     }
 
-    @Test func centersHudAboveBottomEdge() {
-        let origin = InputOverlayGeometry.hudOrigin(
-            for: CGRect(x: 0, y: 40, width: 1440, height: 860),
-            hudSize: CGSize(width: 560, height: 64),
-            bottomInset: 36
+    @Test func positionsHudInEverySupportedAnchor() {
+        let frame = CGRect(x: 0, y: 40, width: 1440, height: 860)
+        let size = CGSize(width: 480, height: 80)
+
+        #expect(
+            InputOverlayGeometry.hudOrigin(for: frame, hudSize: size, position: .topLeft, edgeInset: 24)
+                == CGPoint(x: 24, y: 796)
         )
-        #expect(origin == CGPoint(x: 440, y: 76))
+        #expect(
+            InputOverlayGeometry.hudOrigin(for: frame, hudSize: size, position: .topRight, edgeInset: 24)
+                == CGPoint(x: 936, y: 796)
+        )
+        #expect(
+            InputOverlayGeometry.hudOrigin(for: frame, hudSize: size, position: .bottomLeft, edgeInset: 24)
+                == CGPoint(x: 24, y: 64)
+        )
+        #expect(
+            InputOverlayGeometry.hudOrigin(for: frame, hudSize: size, position: .bottomCenter, edgeInset: 24)
+                == CGPoint(x: 480, y: 64)
+        )
+        #expect(
+            InputOverlayGeometry.hudOrigin(for: frame, hudSize: size, position: .bottomRight, edgeInset: 24)
+                == CGPoint(x: 936, y: 64)
+        )
     }
 }
 

@@ -97,11 +97,27 @@ enum InputOverlayGeometry {
         CGPoint(x: point.x, y: primaryHeight - point.y)
     }
 
-    static func hudOrigin(for visibleFrame: CGRect, hudSize: CGSize, bottomInset: CGFloat = 36) -> CGPoint {
-        CGPoint(
-            x: (visibleFrame.midX - hudSize.width / 2).rounded(),
-            y: (visibleFrame.minY + bottomInset).rounded()
-        )
+    static func hudOrigin(
+        for visibleFrame: CGRect,
+        hudSize: CGSize,
+        position: InputOverlayPosition = .bottomRight,
+        edgeInset: CGFloat = 24
+    ) -> CGPoint {
+        let x: CGFloat = switch position {
+        case .topLeft, .bottomLeft:
+            visibleFrame.minX + edgeInset
+        case .bottomCenter:
+            visibleFrame.midX - hudSize.width / 2
+        case .topRight, .bottomRight:
+            visibleFrame.maxX - hudSize.width - edgeInset
+        }
+        let y: CGFloat = switch position {
+        case .topLeft, .topRight:
+            visibleFrame.maxY - hudSize.height - edgeInset
+        case .bottomLeft, .bottomCenter, .bottomRight:
+            visibleFrame.minY + edgeInset
+        }
+        return CGPoint(x: x.rounded(), y: y.rounded())
     }
 }
 
@@ -220,6 +236,12 @@ struct InputOverlayState: Equatable, Sendable {
         pendingModifierPreviousCount = nil
         chordUsedModifiers = false
         lastCapsLock = nil
+    }
+
+    mutating func showTransientPreview(label: String, at now: TimeInterval) {
+        badges = [InputKeyBadge(id: allocateID(), label: label, count: 1, isHeld: false, updatedAt: now)]
+        pendingModifierBadgeID = nil
+        pendingModifierPreviousCount = nil
     }
 
     @discardableResult

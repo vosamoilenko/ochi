@@ -33,23 +33,27 @@ private final class InputOverlayPanel: NSPanel {
 @Observable
 final class InputKeyHUDModel {
     var badges: [InputKeyBadge] = []
+    var position: InputOverlayPosition = .bottomRight
 }
 
 @MainActor
 final class InputOverlayController {
-    private static let hudSize = CGSize(width: 560, height: 76)
-    private static let rippleCanvasSize: CGFloat = 96
+    private static let hudSize = CGSize(width: 480, height: 80)
+    private static let rippleCanvasSize: CGFloat = 108
+    private static let hudExitDelayNanoseconds: UInt64 = 260_000_000
 
     private let monitor = InputOverlayMonitor()
     private let hudModel = InputKeyHUDModel()
     private var state = InputOverlayState()
 
     private var settings = InputOverlaySettings()
+    private var hasAppliedInitialSettings = false
     private var isScreenRecording = false
     private var isListening = false
 
     private var hudPanel: InputOverlayPanel?
     private var pruneTask: Task<Void, Never>?
+    private var hideTask: Task<Void, Never>?
     private var ripplePanels: [UInt64: InputOverlayPanel] = [:]
 
     init() {
@@ -59,8 +63,19 @@ final class InputOverlayController {
     }
 
     func update(settings: InputOverlaySettings) {
+        let positionChanged = hasAppliedInitialSettings && self.settings.position != settings.position
+        hasAppliedInitialSettings = true
         self.settings = settings
+        hudModel.position = settings.position
         reconcile()
+        if positionChanged {
+            if let panel = hudPanel, panel.isVisible {
+                positionHUD(panel)
+            }
+            if settings.mode != .off, settings.showsKeys {
+                showPositionPreview(settings.position)
+            }
+        }
     }
 
     func setRecording(_ recording: Bool) {
@@ -109,41 +124,90 @@ final class InputOverlayController {
         syncKeyHUD(now: ProcessInfo.processInfo.systemUptime)
     }
 
+    private func showPositionPreview(_ position: InputOverlayPosition) {
+        let now = ProcessInfo.processInfo.systemUptime
+        state.showTransientPreview(label: position.label, at: now)
+        syncKeyHUD(now: now)
+    }
+
     private func syncKeyHUD(now: TimeInterval) {
-        hudModel.badges = state.badges
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         if state.badges.isEmpty {
             pruneTask?.cancel()
             pruneTask = nil
-            hudPanel?.orderOut(nil)
+            if reduceMotion {
+                hudModel.badges = []
+                hudPanel?.orderOut(nil)
+            } else {
+                withAnimation(.easeOut(duration: 0.22)) {
+                    hudModel.badges = []
+                }
+                scheduleHide()
+            }
             return
         }
-        showKeyHUD()
+
+        hideTask?.cancel()
+        hideTask = nil
+
+        let panel = ensureHUDPanel()
+        let wasHidden = !panel.isVisible
+        positionHUD(panel)
+        if wasHidden {
+            panel.orderFrontRegardless()
+        }
+
+        let applyLatest = { [weak self] in
+            guard let self else { return }
+            let latest = self.state.badges
+            if reduceMotion {
+                self.hudModel.badges = latest
+            } else {
+                withAnimation(.spring(response: 0.24, dampingFraction: 0.78)) {
+                    self.hudModel.badges = latest
+                }
+            }
+        }
+
+        // Ordering the empty panel front first lets the very first badge run its insertion spring cleanly.
+        if wasHidden, !reduceMotion {
+            DispatchQueue.main.async { applyLatest() }
+        } else {
+            applyLatest()
+        }
+
         schedulePrune(now: now)
     }
 
-    private func showKeyHUD() {
-        let screen = activeScreen
-        let panel: InputOverlayPanel
-        if let existing = hudPanel {
-            panel = existing
-        } else {
-            let created = InputOverlayPanel.make(contentRect: CGRect(origin: .zero, size: Self.hudSize))
-            let hosting = NSHostingView(rootView: InputKeyHUDView(model: hudModel))
-            hosting.frame = CGRect(origin: .zero, size: Self.hudSize)
-            created.contentView = hosting
-            hudPanel = created
-            panel = created
-        }
+    private func ensureHUDPanel() -> InputOverlayPanel {
+        if let existing = hudPanel { return existing }
+        let created = InputOverlayPanel.make(contentRect: CGRect(origin: .zero, size: Self.hudSize))
+        let hosting = NSHostingView(rootView: InputKeyHUDView(model: hudModel))
+        hosting.frame = CGRect(origin: .zero, size: Self.hudSize)
+        created.contentView = hosting
+        hudPanel = created
+        return created
+    }
 
-        if let screen {
-            let origin = InputOverlayGeometry.hudOrigin(for: screen.visibleFrame, hudSize: Self.hudSize)
-            let target = CGRect(origin: origin, size: Self.hudSize)
-            if panel.frame != target {
-                panel.setFrame(target, display: false)
-            }
+    private func positionHUD(_ panel: InputOverlayPanel) {
+        guard let screen = activeScreen else { return }
+        let origin = InputOverlayGeometry.hudOrigin(
+            for: screen.visibleFrame,
+            hudSize: Self.hudSize,
+            position: settings.position
+        )
+        let target = CGRect(origin: origin, size: Self.hudSize)
+        if panel.frame != target {
+            panel.setFrame(target, display: false)
         }
-        if !panel.isVisible {
-            panel.orderFrontRegardless()
+    }
+
+    private func scheduleHide() {
+        hideTask?.cancel()
+        hideTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: Self.hudExitDelayNanoseconds)
+            guard !Task.isCancelled, let self, self.hudModel.badges.isEmpty else { return }
+            self.hudPanel?.orderOut(nil)
         }
     }
 
@@ -162,6 +226,8 @@ final class InputOverlayController {
             self.syncKeyHUD(now: current)
         }
     }
+
+    // MARK: Click ripples
 
     private func showRipple(_ ripple: InputClickRipple) {
         let size = Self.rippleCanvasSize
@@ -198,25 +264,23 @@ final class InputOverlayController {
         if reduceMotion {
             addStaticFadeRing(to: rootLayer, center: center, color: color)
         } else {
+            addInnerFillPulse(to: rootLayer, center: center, color: color, maxRadius: 26, duration: 0.28)
             addExpandingRing(
                 to: rootLayer,
                 center: center,
                 color: color,
-                fromRadius: 6,
-                toRadius: 27,
-                duration: 0.38,
+                maxRadius: 30,
+                duration: 0.44,
                 delay: 0
             )
-            addCenterDot(to: rootLayer, center: center, color: color)
             if ripple.clickCount >= 2 {
                 addExpandingRing(
                     to: rootLayer,
                     center: center,
                     color: color,
-                    fromRadius: 10,
-                    toRadius: 38,
-                    duration: 0.42,
-                    delay: 0.06
+                    maxRadius: 44,
+                    duration: 0.50,
+                    delay: 0.07
                 )
             }
         }
@@ -225,25 +289,31 @@ final class InputOverlayController {
     }
 
     private func addStaticFadeRing(to rootLayer: CALayer, center: CGPoint, color: CGColor) {
-        let path = Self.circlePath(center: center, radius: 18)
+        let radius: CGFloat = 18
+        let layerSize = radius * 2
+        let path = CGPath(ellipseIn: CGRect(x: 0, y: 0, width: layerSize, height: layerSize), transform: nil)
 
         let halo = CAShapeLayer()
+        halo.bounds = CGRect(x: 0, y: 0, width: layerSize, height: layerSize)
+        halo.position = center
         halo.path = path
-        halo.fillColor = nil
-        halo.strokeColor = NSColor.black.withAlphaComponent(0.45).cgColor
-        halo.lineWidth = 5
+        halo.fillColor = color.copy(alpha: 0.14)
+        halo.strokeColor = NSColor.black.withAlphaComponent(0.38).cgColor
+        halo.lineWidth = 4.4
 
         let ring = CAShapeLayer()
+        ring.bounds = halo.bounds
+        ring.position = center
         ring.path = path
         ring.fillColor = nil
         ring.strokeColor = color
-        ring.lineWidth = 2.5
+        ring.lineWidth = 2.2
 
         let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = 0.95
+        fade.fromValue = 0.92
         fade.toValue = 0.0
-        fade.duration = 0.32
-        fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        fade.duration = 0.30
+        fade.timingFunction = Self.expoOut
         fade.fillMode = .forwards
         fade.isRemovedOnCompletion = false
 
@@ -253,86 +323,114 @@ final class InputOverlayController {
         rootLayer.addSublayer(ring)
     }
 
+    private func addInnerFillPulse(
+        to rootLayer: CALayer,
+        center: CGPoint,
+        color: CGColor,
+        maxRadius: CGFloat,
+        duration: CFTimeInterval
+    ) {
+        let diameter = maxRadius * 2
+        let fill = CAShapeLayer()
+        fill.bounds = CGRect(x: 0, y: 0, width: diameter, height: diameter)
+        fill.position = center
+        fill.path = CGPath(ellipseIn: fill.bounds, transform: nil)
+        fill.fillColor = color.copy(alpha: 0.22)
+        fill.strokeColor = nil
+        fill.opacity = 0
+
+        let scale = CABasicAnimation(keyPath: "transform.scale")
+        scale.fromValue = 0.22
+        scale.toValue = 0.92
+
+        let opacity = CAKeyframeAnimation(keyPath: "opacity")
+        opacity.values = [0.0, 1.0, 0.0]
+        opacity.keyTimes = [0.0, 0.12, 1.0]
+
+        let group = CAAnimationGroup()
+        group.animations = [scale, opacity]
+        group.duration = duration
+        group.timingFunction = Self.expoOut
+        group.fillMode = .both
+        group.isRemovedOnCompletion = false
+
+        fill.add(group, forKey: "fillPulse")
+        rootLayer.addSublayer(fill)
+    }
+
     private func addExpandingRing(
         to rootLayer: CALayer,
         center: CGPoint,
         color: CGColor,
-        fromRadius: CGFloat,
-        toRadius: CGFloat,
+        maxRadius: CGFloat,
         duration: CFTimeInterval,
         delay: CFTimeInterval
     ) {
-        let startPath = Self.circlePath(center: center, radius: fromRadius)
-        let endPath = Self.circlePath(center: center, radius: toRadius)
+        let diameter = maxRadius * 2
+        let bounds = CGRect(x: 0, y: 0, width: diameter, height: diameter)
+        let path = CGPath(ellipseIn: bounds, transform: nil)
 
         let halo = CAShapeLayer()
-        halo.path = endPath
+        halo.bounds = bounds
+        halo.position = center
+        halo.path = path
         halo.fillColor = nil
-        halo.strokeColor = NSColor.black.withAlphaComponent(0.45).cgColor
-        halo.lineWidth = 4.8
+        halo.strokeColor = NSColor.black.withAlphaComponent(0.36).cgColor
+        halo.lineWidth = 1.6
         halo.opacity = 0
 
         let ring = CAShapeLayer()
-        ring.path = endPath
+        ring.bounds = bounds
+        ring.position = center
+        ring.path = path
         ring.fillColor = nil
         ring.strokeColor = color
-        ring.lineWidth = 2.4
+        ring.lineWidth = 0.9
         ring.opacity = 0
 
-        let pathAnim = CABasicAnimation(keyPath: "path")
-        pathAnim.fromValue = startPath
-        pathAnim.toValue = endPath
+        let scale = CABasicAnimation(keyPath: "transform.scale")
+        scale.fromValue = 0.20
+        scale.toValue = 1.0
 
-        let opacityAnim = CABasicAnimation(keyPath: "opacity")
-        opacityAnim.fromValue = 0.95
-        opacityAnim.toValue = 0.0
+        let opacity = CAKeyframeAnimation(keyPath: "opacity")
+        opacity.values = [0.0, 0.96, 0.82, 0.0]
+        opacity.keyTimes = [0.0, 0.07, 0.42, 1.0]
 
-        let group = CAAnimationGroup()
-        group.animations = [pathAnim, opacityAnim]
-        group.duration = duration
-        if delay > 0 {
-            group.beginTime = CACurrentMediaTime() + delay
-        }
-        group.timingFunction = CAMediaTimingFunction(name: .easeOut)
-        group.fillMode = .both
-        group.isRemovedOnCompletion = false
+        let haloWidth = CABasicAnimation(keyPath: "lineWidth")
+        haloWidth.fromValue = 5.4
+        haloWidth.toValue = 1.6
 
-        halo.add(group, forKey: "ripple")
-        ring.add(group, forKey: "ripple")
+        let ringWidth = CABasicAnimation(keyPath: "lineWidth")
+        ringWidth.fromValue = 3.0
+        ringWidth.toValue = 0.85
+
+        let begin = delay > 0 ? CACurrentMediaTime() + delay : 0
+
+        let haloGroup = CAAnimationGroup()
+        haloGroup.animations = [scale, opacity, haloWidth]
+        haloGroup.duration = duration
+        if begin > 0 { haloGroup.beginTime = begin }
+        haloGroup.timingFunction = Self.expoOut
+        haloGroup.fillMode = .both
+        haloGroup.isRemovedOnCompletion = false
+
+        let ringGroup = CAAnimationGroup()
+        ringGroup.animations = [scale, opacity, ringWidth]
+        ringGroup.duration = duration
+        if begin > 0 { ringGroup.beginTime = begin }
+        ringGroup.timingFunction = Self.expoOut
+        ringGroup.fillMode = .both
+        ringGroup.isRemovedOnCompletion = false
+
+        halo.add(haloGroup, forKey: "ripple")
+        ring.add(ringGroup, forKey: "ripple")
         rootLayer.addSublayer(halo)
         rootLayer.addSublayer(ring)
     }
 
-    private func addCenterDot(to rootLayer: CALayer, center: CGPoint, color: CGColor) {
-        let dot = CAShapeLayer()
-        dot.path = Self.circlePath(center: center, radius: 4.5)
-        dot.fillColor = color
-        dot.strokeColor = NSColor.black.withAlphaComponent(0.35).cgColor
-        dot.lineWidth = 1
-        dot.opacity = 0
-
-        let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = 0.85
-        fade.toValue = 0.0
-        fade.duration = 0.18
-        fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
-        fade.fillMode = .forwards
-        fade.isRemovedOnCompletion = false
-
-        dot.add(fade, forKey: "dotFade")
-        rootLayer.addSublayer(dot)
-    }
-
-    private static func circlePath(center: CGPoint, radius: CGFloat) -> CGPath {
-        CGPath(
-            ellipseIn: CGRect(
-                x: center.x - radius,
-                y: center.y - radius,
-                width: radius * 2,
-                height: radius * 2
-            ),
-            transform: nil
-        )
+    /// Snappy onset with a silky deceleration tail.
+    private static var expoOut: CAMediaTimingFunction {
+        CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.3, 1.0)
     }
 
     private static func cgColor(for button: InputMouseButton) -> CGColor {
@@ -359,6 +457,8 @@ final class InputOverlayController {
     private func clearKeyHUD() {
         pruneTask?.cancel()
         pruneTask = nil
+        hideTask?.cancel()
+        hideTask = nil
         state.reset()
         hudModel.badges = []
         hudPanel?.orderOut(nil)
@@ -375,54 +475,114 @@ final class InputOverlayController {
 
 struct InputKeyHUDView: View {
     let model: InputKeyHUDModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: 8) {
             ForEach(model.badges) { badge in
                 InputKeyBadgeView(badge: badge)
-                    .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                    .transition(badgeTransition)
             }
         }
-        .animation(.easeOut(duration: 0.14), value: model.badges)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: frameAlignment)
         .allowsHitTesting(false)
+    }
+
+    private var frameAlignment: Alignment {
+        switch model.position {
+        case .topLeft, .bottomLeft: .leading
+        case .bottomCenter: .center
+        case .topRight, .bottomRight: .trailing
+        }
+    }
+
+    private var badgeTransition: AnyTransition {
+        if reduceMotion { return .opacity }
+        let enterY: CGFloat = model.position.isTop ? -10 : 10
+        let exitY: CGFloat = model.position.isTop ? 5 : -5
+        return .asymmetric(
+            insertion: .opacity
+                .combined(with: .scale(scale: 0.86))
+                .combined(with: .offset(y: enterY)),
+            removal: .opacity
+                .combined(with: .scale(scale: 0.92))
+                .combined(with: .offset(y: exitY))
+        )
     }
 }
 
 struct InputKeyBadgeView: View {
     let badge: InputKeyBadge
+    @State private var punch = false
 
     var body: some View {
         HStack(spacing: 6) {
             Text(verbatim: badge.label)
-                .font(.system(size: 16, weight: .semibold, design: .rounded))
+                .font(.system(size: 15, weight: .semibold, design: .rounded))
                 .foregroundStyle(Token.Palette.boneWhite)
                 .monospacedDigit()
 
             if badge.count > 1 {
                 Text(verbatim: "×\(badge.count)")
-                    .font(.system(size: 12, weight: .bold, design: .rounded))
+                    .font(.system(size: 11, weight: .bold, design: .rounded))
                     .foregroundStyle(Token.Palette.slateSink)
                     .monospacedDigit()
+                    .contentTransition(.numericText(value: Double(badge.count)))
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .background(Capsule(style: .continuous).fill(Token.Palette.amberPin))
+                    .transition(.scale(scale: 0.65).combined(with: .opacity))
             }
         }
-        .padding(.horizontal, 14)
-        .frame(minWidth: 42, minHeight: 40)
+        .padding(.horizontal, 13)
+        .frame(minWidth: 40, minHeight: 38)
         .background {
             RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .fill(Token.Palette.slateSink.opacity(0.9))
+                .fill(.ultraThinMaterial)
             RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .strokeBorder(
-                    badge.isHeld
-                        ? Token.Palette.amberPin.opacity(0.9)
-                        : Token.Palette.hairlineHover,
-                    lineWidth: badge.isHeld ? 1.5 : 1
-                )
+                .fill(Token.Palette.slateSink.opacity(badge.isHeld ? 0.72 : 0.80))
+            if badge.isHeld {
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .fill(Token.Palette.amberPin.opacity(0.08))
+            }
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(borderStyle, lineWidth: badge.isHeld ? 1.5 : 1)
         }
-        .shadow(color: .black.opacity(0.38), radius: 10, y: 4)
+        .shadow(color: .black.opacity(0.32), radius: 10, y: 4)
+        .scaleEffect(scale)
+        .animation(.spring(response: 0.20, dampingFraction: 0.66), value: badge.isHeld)
+        .animation(.spring(response: 0.22, dampingFraction: 0.68), value: badge.count)
+        .onChange(of: badge.count) { _, newValue in
+            guard newValue > 1 else { return }
+            withAnimation(.spring(response: 0.14, dampingFraction: 0.55)) {
+                punch = true
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.11) {
+                withAnimation(.spring(response: 0.22, dampingFraction: 0.72)) {
+                    punch = false
+                }
+            }
+        }
         .fixedSize()
+        .environment(\.colorScheme, .dark)
+    }
+
+    private var scale: CGFloat {
+        if punch { return 1.07 }
+        return badge.isHeld ? 0.96 : 1.0
+    }
+
+    private var borderStyle: AnyShapeStyle {
+        if badge.isHeld {
+            return AnyShapeStyle(Token.Palette.amberPin.opacity(0.92))
+        }
+        return AnyShapeStyle(
+            LinearGradient(
+                colors: [Color.white.opacity(0.24), Color.white.opacity(0.08)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        )
     }
 }
