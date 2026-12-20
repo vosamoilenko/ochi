@@ -146,6 +146,7 @@ struct SettingsView: View {
                 case .general:
                     permissions
                     behavior
+                    inputOverlay
                     privacyAndSecrets
                     storage
                     about
@@ -202,8 +203,8 @@ struct SettingsView: View {
                 SettingsRow(
                     label: "Accessibility",
                     detail: isTrusted
-                        ? "Auto-paste, dictation and drawing gestures are active."
-                        : "Needed to paste automatically, tap ⌃⌃ to dictate or ⇧⇧ to draw."
+                        ? "Auto-paste, dictation, drawing gestures and input overlay are active."
+                        : "Needed to paste automatically, tap ⌃⌃ to dictate, ⇧⇧ to draw or show clicks and keys."
                 ) {
                     if isTrusted {
                         grantedBadge
@@ -292,6 +293,48 @@ struct SettingsView: View {
                 Toggle("", isOn: $preferences.isCapturePaused)
                     .labelsHidden()
                     .toggleStyle(NotchSwitchStyle())
+            }
+        }
+    }
+
+    private var inputOverlay: some View {
+        SettingsSection(title: "Input Overlay") {
+            SettingsRow(
+                label: "Show on screen",
+                detail: preferences.inputOverlay.mode.detail,
+                problem: preferences.inputOverlay.mode != .off && !isTrusted
+                    ? "Grant Accessibility permission above to show clicks and key presses."
+                    : nil
+            ) {
+                GlassSegmented(
+                    options: InputOverlayMode.allCases,
+                    title: { $0.label },
+                    selection: $preferences.inputOverlay.mode
+                )
+            }
+
+            if preferences.inputOverlay.mode != .off {
+                RowDivider()
+
+                SettingsRow(
+                    label: "Keyboard presses",
+                    detail: "Shows keys, shortcuts and modifier taps like ⌃⌃ at the bottom of the screen."
+                ) {
+                    Toggle("", isOn: $preferences.inputOverlay.showsKeys)
+                        .labelsHidden()
+                        .toggleStyle(NotchSwitchStyle())
+                }
+
+                RowDivider()
+
+                SettingsRow(
+                    label: "Mouse clicks",
+                    detail: "Draws a ring at each click (amber for right-click, double ring for double-click)."
+                ) {
+                    Toggle("", isOn: $preferences.inputOverlay.showsClicks)
+                        .labelsHidden()
+                        .toggleStyle(NotchSwitchStyle())
+                }
             }
         }
     }

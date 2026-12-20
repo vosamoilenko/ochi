@@ -37,6 +37,7 @@ public final class CaptureStudio: NSObject, NSWindowDelegate, ObservableObject {
     var hud: FloatingPanel?
     var draw: DrawOverlay?
     public var recordingControlsFrame: CGRect? { hud?.frame }
+    public var isRecordingLive: Bool { recorder.phase == .live }
     var toastPanel: FloatingPanel?
     var sharing: NSSharingServicePicker?
     private let picker = RegionPicker()

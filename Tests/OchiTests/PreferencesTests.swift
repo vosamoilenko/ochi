@@ -541,6 +541,20 @@ final class MemoryDefaults: UserDefaults {
         #expect(reopened.cliEnabled)
     }
 
+    @Test func inputOverlayDefaultsOffAndSurvivesARelaunch() {
+        let (preferences, defaults) = makePreferences()
+        #expect(preferences.inputOverlay == InputOverlaySettings())
+        #expect(preferences.inputOverlay.mode == .off)
+        #expect(preferences.inputOverlay.showsKeys == true)
+        #expect(preferences.inputOverlay.showsClicks == true)
+
+        preferences.inputOverlay = InputOverlaySettings(mode: .always, showsKeys: true, showsClicks: false)
+        let reopened = Preferences(defaults: defaults)
+        #expect(reopened.inputOverlay.mode == .always)
+        #expect(reopened.inputOverlay.showsKeys == true)
+        #expect(reopened.inputOverlay.showsClicks == false)
+    }
+
     @Test func exclusionsAlwaysIncludeTheBuiltInFloor() {
         let exclusions = Preferences.captureExclusions([])
         #expect(exclusions == ClipboardService.alwaysIgnoredBundleIDs)
