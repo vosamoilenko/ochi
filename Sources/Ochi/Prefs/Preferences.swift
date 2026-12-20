@@ -226,6 +226,14 @@ final class Preferences {
         }
     }
 
+    var inputOverlay: InputOverlaySettings {
+        didSet {
+            guard inputOverlay != oldValue else { return }
+            writeEncoded(inputOverlay, Key.inputOverlay)
+            flush()
+        }
+    }
+
     func isEnabled(_ preference: RefinerPreference) -> Bool {
         switch preference {
         case .linkPreviews: linkPreviewsEnabled
@@ -341,6 +349,7 @@ final class Preferences {
         if let override = DebugOptions.cardScale { storedShelf.cardScale = override }
         shelf = storedShelf
         code = Self.decode(CodeSettings.self, defaults, Key.code) ?? CodeSettings()
+        inputOverlay = Self.decode(InputOverlaySettings.self, defaults, Key.inputOverlay) ?? InputOverlaySettings()
         colorFormat = defaults.string(forKey: Key.colorFormat)
             .flatMap(ColorFormat.init(rawValue:)) ?? .hex
         viz = (Self.decode(VizSettings.self, defaults, Key.viz) ?? VizSettings()).clamped
@@ -388,6 +397,7 @@ final class Preferences {
         static let shelf = "shelfSettings"
         static let viz = "vizSettings"
         static let code = "codeSettings"
+        static let inputOverlay = "inputOverlaySettings"
         static let colorFormat = "colorFormat"
         static let debugPanel = "debugPanelEnabled"
         static let cliEnabled = "cliEnabled"

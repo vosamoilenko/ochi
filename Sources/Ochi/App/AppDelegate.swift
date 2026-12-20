@@ -16,8 +16,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var settings: SettingsWindowController?
     private var statusItem: NSStatusItem?
     private var pauseMenuItem: NSMenuItem?
+    private var inputOverlayMenuItems: [InputOverlayMode: NSMenuItem] = [:]
     private var nclip: NClipServer?
     private var studio: CaptureStudio?
+    private var inputOverlay: InputOverlayController?
     private var captureHotkeys: [UInt32: GlobalHotkey] = [:]
     private var captureStatus = (recording: false, detail: "")
     private var pendingShrinks: [URL]? = []
@@ -33,6 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         PerfProbe.shared.begin("launch.toFirstShelf")
 
         studio = makeStudio()
+        inputOverlay = InputOverlayController()
         installStatusItem()
 
         model = makeModel()
@@ -121,6 +124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         sigtermSource?.cancel()
         sigtermSource = nil
         preferences.flushPending()
+        inputOverlay?.stop()
         studio?.shutdown()
         controller?.stop()
         model?.endExternalEdit()
@@ -163,6 +167,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         applyTranscriptionPreferences()
         applyRetentionPreferences()
         applyCLIPreference()
+        applyInputOverlayPreferences()
     }
 
     private func applyCapturePreferences() {
@@ -239,6 +244,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func applyInputOverlayPreferences() {
+        let settings = preferences.inputOverlay
+        inputOverlay?.update(settings: settings)
+        for (mode, item) in inputOverlayMenuItems {
+            item.state = mode == settings.mode ? .on : .off
+        }
+    }
+
     private func observePreferences() {
         observe({ [preferences] in
             _ = preferences.isCapturePaused
@@ -261,6 +274,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         observe({ [preferences] in
             _ = preferences.cliEnabled
         }, apply: { $0.applyCLIPreference() })
+        observe({ [preferences] in
+            _ = preferences.inputOverlay
+        }, apply: { $0.applyInputOverlayPreferences() })
     }
 
     private func observe(
@@ -414,6 +430,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             onStatus: { [weak self] recording, detail in
                 guard let self else { return }
                 self.captureStatus = (recording, detail)
+                self.inputOverlay?.setRecording(self.studio?.isRecordingLive == true)
                 self.controller?.recordingControlsChanged()
                 self.updateStatusIcon(paused: self.preferences.isCapturePaused)
             }
@@ -456,6 +473,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             menu.addItem(withTitle: "Screen Capture", action: nil, keyEquivalent: "").submenu = studio.makeMenu()
         }
 
+        let overlayMenu = NSMenu(title: "Input Overlay")
+        inputOverlayMenuItems.removeAll()
+        for mode in InputOverlayMode.allCases {
+            let item = overlayMenu.addItem(
+                withTitle: mode.menuLabel,
+                action: #selector(selectInputOverlayMode(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = mode.rawValue
+            item.state = mode == preferences.inputOverlay.mode ? .on : .off
+            inputOverlayMenuItems[mode] = item
+        }
+        menu.addItem(withTitle: "Input Overlay", action: nil, keyEquivalent: "").submenu = overlayMenu
+
         menu.addItem(.separator())
         menu.addItem(
             withTitle: "Settings…",
@@ -493,6 +525,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func togglePause() {
         preferences.isCapturePaused.toggle()
+    }
+
+    @objc private func selectInputOverlayMode(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let mode = InputOverlayMode(rawValue: raw) else { return }
+        preferences.inputOverlay.mode = mode
     }
 
     @objc private func openSettings() {
