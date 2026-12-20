@@ -507,14 +507,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func updateStatusIcon(paused: Bool) {
-        let symbol = captureStatus.recording
-            ? "record.circle.fill"
-            : paused ? "eye.slash" : "eye"
-        statusItem?.button?.image = NSImage(
-            systemSymbolName: symbol,
-            accessibilityDescription: paused ? "Ochi (paused)" : "Ochi"
-        )
-        statusItem?.button?.appearsDisabled = paused && !captureStatus.recording
+        let state = StatusBarIcon.state(recording: captureStatus.recording, paused: paused)
+        statusItem?.button?.image = StatusBarIcon.image(for: state)
+        statusItem?.button?.appearsDisabled = state == .paused
         statusItem?.button?.title = captureStatus.detail.isEmpty ? "" : " " + captureStatus.detail
         statusItem?.length = captureStatus.detail.isEmpty ? NSStatusItem.squareLength : NSStatusItem.variableLength
     }
