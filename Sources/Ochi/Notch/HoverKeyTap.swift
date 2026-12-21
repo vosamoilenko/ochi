@@ -16,18 +16,13 @@ final class HoverKeyTap {
     /// Explicit rather than `deinit`: the callback reaches `self` through an unretained pointer, so the tap must be removed while `self` is alive.
     func stop() {
         setEnabled(false)
-        if let source {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
-            self.source = nil
-        }
-        if let tap { CFMachPortInvalidate(tap) }
-        tap = nil
+        teardownTap()
     }
 
     func setEnabled(_ enabled: Bool) {
         if enabled == isEnabled {
             if !enabled { return }
-            if let tap, CGEvent.tapIsEnabled(tap: tap) { return }
+            if let tap, CFMachPortIsValid(tap), CGEvent.tapIsEnabled(tap: tap) { return }
         }
         isEnabled = enabled
         guard enabled else {
@@ -35,11 +30,39 @@ final class HoverKeyTap {
             if let tap { CGEvent.tapEnable(tap: tap, enable: false) }
             return
         }
-        if tap == nil { install() }
-        if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+        ensureEnabledTap()
     }
 
     // MARK: Private
+
+    private func teardownTap() {
+        if let source {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+            self.source = nil
+        }
+        if let tap {
+            CGEvent.tapEnable(tap: tap, enable: false)
+            CFMachPortInvalidate(tap)
+        }
+        tap = nil
+    }
+
+    private func ensureEnabledTap() {
+        if let tap, !CFMachPortIsValid(tap) {
+            teardownTap()
+        }
+        if tap == nil { install() }
+        if let tap {
+            CGEvent.tapEnable(tap: tap, enable: true)
+            if !CGEvent.tapIsEnabled(tap: tap) {
+                teardownTap()
+                install()
+                if let rebuilt = self.tap {
+                    CGEvent.tapEnable(tap: rebuilt, enable: true)
+                }
+            }
+        }
+    }
 
     private func install() {
         // Checked at the moment of use, never cached: macOS revokes trust on every rebuild.
@@ -100,8 +123,8 @@ final class HoverKeyTap {
     }
 
     private func reenable() {
-        guard isEnabled, let tap else { return }
-        CGEvent.tapEnable(tap: tap, enable: true)
+        guard isEnabled else { return }
+        ensureEnabledTap()
     }
 
     private func handle(_ stroke: KeyStroke) -> Bool {

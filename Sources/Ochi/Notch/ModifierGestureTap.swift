@@ -1,6 +1,7 @@
 import AppKit
 
-/// Until Accessibility trust is granted `tapCreate` returns nil, so `install` is retried whenever another app activates.
+/// Until Accessibility trust is granted `tapCreate` returns nil, so `install` is retried on app activation,
+/// wake, and session switches. Those same notifications also recover taps disabled or invalidated by WindowServer.
 @MainActor
 final class ModifierGestureTap {
     var onRecord: (() -> Void)?
@@ -10,26 +11,97 @@ final class ModifierGestureTap {
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
     private var isEnabled = false
-    private var activationObserver: NSObjectProtocol?
+    private var lifecycleObservers: [NSObjectProtocol] = []
+    private var wakeRecheckTask: Task<Void, Never>?
     private var router = ModifierGestureRouter()
 
     func start() {
         isEnabled = true
-        install()
-        guard tap == nil, activationObserver == nil else { return }
-        activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didActivateApplicationNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.retryInstall() }
-        }
+        ensureHealthy()
+        installLifecycleObserversIfNeeded()
     }
 
     /// Explicit rather than `deinit`: the callback reaches `self` through an unretained pointer, so the tap must be gone before `self` is.
     func stop() {
         isEnabled = false
-        removeActivationObserver()
+        wakeRecheckTask?.cancel()
+        wakeRecheckTask = nil
+        removeLifecycleObservers()
+        teardownTap()
+        router.reset()
+    }
+
+    func ensureHealthy() {
+        guard isEnabled else { return }
+        if let tap {
+            if !CFMachPortIsValid(tap) {
+                teardownTap()
+                router.reset()
+                install()
+                return
+            }
+            if !CGEvent.tapIsEnabled(tap: tap) {
+                CGEvent.tapEnable(tap: tap, enable: true)
+                if !CGEvent.tapIsEnabled(tap: tap) {
+                    teardownTap()
+                    router.reset()
+                    install()
+                }
+            }
+            return
+        }
+        install()
+    }
+
+    // MARK: Private
+
+    private func installLifecycleObserversIfNeeded() {
+        guard lifecycleObservers.isEmpty else { return }
+        let ws = NSWorkspace.shared.notificationCenter
+        let wakeNames: [Notification.Name] = [
+            NSWorkspace.didWakeNotification,
+            NSWorkspace.screensDidWakeNotification,
+            NSWorkspace.sessionDidBecomeActiveNotification,
+        ]
+        for name in wakeNames {
+            lifecycleObservers.append(
+                ws.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.recoverAfterWake() }
+                }
+            )
+        }
+        lifecycleObservers.append(
+            ws.addObserver(
+                forName: NSWorkspace.didActivateApplicationNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.ensureHealthy() }
+            }
+        )
+    }
+
+    private func removeLifecycleObservers() {
+        let ws = NSWorkspace.shared.notificationCenter
+        for observer in lifecycleObservers {
+            ws.removeObserver(observer)
+        }
+        lifecycleObservers.removeAll()
+    }
+
+    private func recoverAfterWake() {
+        guard isEnabled else { return }
+        router.reset()
+        ensureHealthy()
+        wakeRecheckTask?.cancel()
+        wakeRecheckTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(1500))
+            guard !Task.isCancelled else { return }
+            self?.ensureHealthy()
+        }
+    }
+
+    private func teardownTap() {
         if let tap {
             CGEvent.tapEnable(tap: tap, enable: false)
             CFMachPortInvalidate(tap)
@@ -37,20 +109,6 @@ final class ModifierGestureTap {
         if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
         tap = nil
         source = nil
-    }
-
-    // MARK: Private
-
-    private func retryInstall() {
-        install()
-        if tap != nil { removeActivationObserver() }
-    }
-
-    private func removeActivationObserver() {
-        if let activationObserver {
-            NSWorkspace.shared.notificationCenter.removeObserver(activationObserver)
-        }
-        activationObserver = nil
     }
 
     private func install() {
@@ -105,8 +163,7 @@ final class ModifierGestureTap {
     }
 
     private func reenable() {
-        guard isEnabled, let tap else { return }
-        CGEvent.tapEnable(tap: tap, enable: true)
+        ensureHealthy()
     }
 
     private func dispatch(_ flags: CGEventFlags, at now: TimeInterval) {

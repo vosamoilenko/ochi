@@ -2,7 +2,8 @@ import AppKit
 import Carbon.HIToolbox
 
 /// Listen-only global input monitor for the on-screen click and keystroke overlay.
-/// Until Accessibility trust is granted `tapCreate` returns nil, so `install` retries on app activation.
+/// Until Accessibility trust is granted `tapCreate` returns nil, so `install` retries on app activation,
+/// wake, and session switches. Those same notifications also recover taps disabled or invalidated by WindowServer.
 @MainActor
 final class InputOverlayMonitor {
     var onEvent: ((InputOverlayEvent) -> Void)?
@@ -10,27 +11,99 @@ final class InputOverlayMonitor {
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
     private var isEnabled = false
-    private var activationObserver: NSObjectProtocol?
+    private var lifecycleObservers: [NSObjectProtocol] = []
+    private var wakeRecheckTask: Task<Void, Never>?
 
     var isInstalled: Bool { tap != nil }
 
     func start() {
         isEnabled = true
-        install()
-        guard tap == nil, activationObserver == nil else { return }
-        activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didActivateApplicationNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.retryInstall() }
-        }
+        ensureHealthy()
+        installLifecycleObserversIfNeeded()
     }
 
     /// Explicit rather than `deinit`: the callback reaches `self` through an unretained pointer.
     func stop() {
         isEnabled = false
-        removeActivationObserver()
+        wakeRecheckTask?.cancel()
+        wakeRecheckTask = nil
+        removeLifecycleObservers()
+        teardownTap()
+    }
+
+    func retryInstallIfNeeded() {
+        guard isEnabled else { return }
+        ensureHealthy()
+    }
+
+    func ensureHealthy() {
+        guard isEnabled else { return }
+        if let tap {
+            if !CFMachPortIsValid(tap) {
+                teardownTap()
+                install()
+                return
+            }
+            if !CGEvent.tapIsEnabled(tap: tap) {
+                CGEvent.tapEnable(tap: tap, enable: true)
+                if !CGEvent.tapIsEnabled(tap: tap) {
+                    teardownTap()
+                    install()
+                }
+            }
+            return
+        }
+        install()
+    }
+
+    // MARK: Private
+
+    private func installLifecycleObserversIfNeeded() {
+        guard lifecycleObservers.isEmpty else { return }
+        let ws = NSWorkspace.shared.notificationCenter
+        let wakeNames: [Notification.Name] = [
+            NSWorkspace.didWakeNotification,
+            NSWorkspace.screensDidWakeNotification,
+            NSWorkspace.sessionDidBecomeActiveNotification,
+        ]
+        for name in wakeNames {
+            lifecycleObservers.append(
+                ws.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.recoverAfterWake() }
+                }
+            )
+        }
+        lifecycleObservers.append(
+            ws.addObserver(
+                forName: NSWorkspace.didActivateApplicationNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.ensureHealthy() }
+            }
+        )
+    }
+
+    private func removeLifecycleObservers() {
+        let ws = NSWorkspace.shared.notificationCenter
+        for observer in lifecycleObservers {
+            ws.removeObserver(observer)
+        }
+        lifecycleObservers.removeAll()
+    }
+
+    private func recoverAfterWake() {
+        guard isEnabled else { return }
+        ensureHealthy()
+        wakeRecheckTask?.cancel()
+        wakeRecheckTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(1500))
+            guard !Task.isCancelled else { return }
+            self?.ensureHealthy()
+        }
+    }
+
+    private func teardownTap() {
         if let tap {
             CGEvent.tapEnable(tap: tap, enable: false)
             CFMachPortInvalidate(tap)
@@ -40,25 +113,6 @@ final class InputOverlayMonitor {
         }
         tap = nil
         source = nil
-    }
-
-    func retryInstallIfNeeded() {
-        guard isEnabled, tap == nil else { return }
-        retryInstall()
-    }
-
-    // MARK: Private
-
-    private func retryInstall() {
-        install()
-        if tap != nil { removeActivationObserver() }
-    }
-
-    private func removeActivationObserver() {
-        if let activationObserver {
-            NSWorkspace.shared.notificationCenter.removeObserver(activationObserver)
-        }
-        activationObserver = nil
     }
 
     private func install() {
@@ -164,7 +218,6 @@ final class InputOverlayMonitor {
     }
 
     private func reenable() {
-        guard isEnabled, let tap else { return }
-        CGEvent.tapEnable(tap: tap, enable: true)
+        ensureHealthy()
     }
 }
