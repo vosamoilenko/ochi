@@ -75,6 +75,6 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $tag = "${{ github.ref_name }}"
+          $tag = "${{ github.event.release.tag_name }}"
           $files = Get-ChildItem -Path windows/target/release/bundle/nsis/*.exe, windows/target/release/bundle/msi/*.msi
-          gh release upload $tag $files --clobber
+          gh release upload $tag $files.FullName --clobber
