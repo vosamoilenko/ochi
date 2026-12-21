@@ -32,3 +32,11 @@ DerivedData/
 ._*
 .Spotlight-V100
 .Trashes
+
+# Windows (Tauri / Node / Rust)
+windows/node_modules/
+windows/dist/
+windows/target/
+windows/crates/*/target/
+windows/src-tauri/target/
+windows/src-tauri/gen/
