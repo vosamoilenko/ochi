@@ -4,7 +4,7 @@ import OchiWire
 import Observation
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let preferences = Preferences.shared
 
     private var model: AppModel!
@@ -15,6 +15,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var controller: NotchWindowController?
     private var settings: SettingsWindowController?
     private var statusItem: NSStatusItem?
+    private var shortcutStatusItem: NSMenuItem?
+    private var shortcutStatusSeparator: NSMenuItem?
     private var pauseMenuItem: NSMenuItem?
     private var inputOverlayMenuItems: [InputOverlayMode: NSMenuItem] = [:]
     private var nclip: NClipServer?
@@ -55,6 +57,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         controller.onVideoRecordGesture = { [weak studio] in
             guard let studio, studio.videoRecordGestureEnabled else { return }
             studio.toggleVideoRecord()
+        }
+        controller.onHotkeysWake = { [weak studio] forceReregister in
+            studio?.recoverHotkeys(forceReregister: forceReregister)
         }
         controller.start()
         self.controller = controller
@@ -454,6 +459,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
 
         let menu = NSMenu()
+        menu.delegate = self
+
+        let shortcutStatus = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        shortcutStatus.isEnabled = false
+        shortcutStatus.isHidden = true
+        menu.addItem(shortcutStatus)
+        shortcutStatusItem = shortcutStatus
+
+        let statusSeparator = NSMenuItem.separator()
+        statusSeparator.isHidden = true
+        menu.addItem(statusSeparator)
+        shortcutStatusSeparator = statusSeparator
+
         menu.addItem(
             withTitle: "Toggle Panel",
             action: #selector(togglePanel),
@@ -512,6 +530,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem?.button?.appearsDisabled = state == .paused
         statusItem?.button?.title = captureStatus.detail.isEmpty ? "" : " " + captureStatus.detail
         statusItem?.length = captureStatus.detail.isEmpty ? NSStatusItem.squareLength : NSStatusItem.variableLength
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        let warning: String?
+        if Permissions.isSecureInputEnabled {
+            warning = "Shortcuts paused — Secure Input active in another app"
+        } else if !Permissions.isTrustedForPasting {
+            warning = "Double-tap gestures paused — grant Accessibility in Settings"
+        } else {
+            warning = nil
+        }
+        shortcutStatusItem?.title = warning ?? ""
+        shortcutStatusItem?.isHidden = warning == nil
+        shortcutStatusSeparator?.isHidden = warning == nil
     }
 
     @objc private func togglePanel() {

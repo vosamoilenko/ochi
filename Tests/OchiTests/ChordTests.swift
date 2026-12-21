@@ -281,3 +281,37 @@ import Testing
         #expect(Set(claimed.map(\.displayString)).count == Chord.allCases.count)
     }
 }
+
+@Suite @MainActor struct HotkeySlotRecoveryTests {
+    @Test func failedInitialClaimRecoversWhenConflictClears() {
+        var available = false
+        var claims: [HotkeyBinding] = []
+        let slot = HotkeySlot(claim: { binding in
+            claims.append(binding)
+            return available
+        })
+
+        #expect(!slot.rebind(.default))
+        #expect(!slot.isRegistered)
+
+        available = true
+        #expect(slot.recover(forceReregister: false))
+        #expect(slot.isRegistered)
+        #expect(claims == [.default, .default])
+    }
+
+    @Test func forceReregisterReclaimsActiveBindingAfterWake() {
+        var claims: [HotkeyBinding] = []
+        let slot = HotkeySlot(claim: { binding in
+            claims.append(binding)
+            return true
+        })
+
+        #expect(slot.rebind(.default))
+        #expect(slot.recover(forceReregister: false))
+        #expect(claims.count == 1)
+
+        #expect(slot.recover(forceReregister: true))
+        #expect(claims.count == 2)
+    }
+}

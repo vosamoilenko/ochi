@@ -38,10 +38,13 @@ final class NotchWindowController {
     private var isKey = false
     private var isRunning = false
     private var screenObserver: NSObjectProtocol?
+    private var hotkeyObservers: [NSObjectProtocol] = []
+    private var hotkeyWakeTask: Task<Void, Never>?
     var recordingControlsFrame: () -> CGRect? = { nil }
     var passesEscape: () -> Bool = { false }
     var onDrawGesture: () -> Void = {}
     var onVideoRecordGesture: () -> Void = {}
+    var onHotkeysWake: ((_ forceReregister: Bool) -> Void)?
 
     init(model: AppModel, preferences: Preferences = .shared) {
         self.model = model
@@ -90,6 +93,7 @@ final class NotchWindowController {
         }
 
         installChords()
+        installHotkeyRecoveryObservers()
         gestures.onRecord = { [weak self] in self?.pill?.toggleRecording() }
         gestures.onDraw = { [weak self] in self?.onDrawGesture() }
         gestures.onVideoRecord = { [weak self] in self?.onVideoRecordGesture() }
@@ -113,6 +117,9 @@ final class NotchWindowController {
             NotificationCenter.default.removeObserver(screenObserver)
             self.screenObserver = nil
         }
+        hotkeyWakeTask?.cancel()
+        hotkeyWakeTask = nil
+        removeHotkeyRecoveryObservers()
         model.onStateSettled = nil
         hover.stop()
         hoverKeys.stop()
@@ -154,6 +161,67 @@ final class NotchWindowController {
                 NSLog("NotchWindowController: no chord available for the \(chord) hotkey")
             }
         }
+    }
+
+    private func installHotkeyRecoveryObservers() {
+        guard hotkeyObservers.isEmpty else { return }
+        let ws = NSWorkspace.shared.notificationCenter
+        let wakeNames: [Notification.Name] = [
+            NSWorkspace.didWakeNotification,
+            NSWorkspace.screensDidWakeNotification,
+            NSWorkspace.sessionDidBecomeActiveNotification,
+        ]
+        for name in wakeNames {
+            hotkeyObservers.append(
+                ws.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.recoverHotkeysAfterWake() }
+                }
+            )
+        }
+        hotkeyObservers.append(
+            ws.addObserver(
+                forName: NSWorkspace.didActivateApplicationNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.recoverUnclaimedHotkeys() }
+            }
+        )
+    }
+
+    private func removeHotkeyRecoveryObservers() {
+        let ws = NSWorkspace.shared.notificationCenter
+        for observer in hotkeyObservers {
+            ws.removeObserver(observer)
+        }
+        hotkeyObservers.removeAll()
+    }
+
+    private func recoverHotkeysAfterWake() {
+        guard isRunning else { return }
+        recoverChords(forceReregister: true)
+        hotkeyWakeTask?.cancel()
+        hotkeyWakeTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(1500))
+            guard !Task.isCancelled else { return }
+            self?.recoverUnclaimedHotkeys()
+        }
+    }
+
+    private func recoverUnclaimedHotkeys() {
+        guard isRunning else { return }
+        if slots.values.contains(where: { !$0.isRegistered }) {
+            recoverChords(forceReregister: false)
+        } else {
+            onHotkeysWake?(false)
+        }
+    }
+
+    private func recoverChords(forceReregister: Bool) {
+        for chord in Chord.installOrder {
+            _ = slots[chord]?.recover(forceReregister: forceReregister)
+        }
+        onHotkeysWake?(forceReregister)
     }
 
     // MARK: Window

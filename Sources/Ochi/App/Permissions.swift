@@ -1,10 +1,15 @@
 import ApplicationServices
 import AppKit
+import Carbon.HIToolbox
 
 @MainActor
 enum Permissions {
     static var isTrustedForPasting: Bool {
         !DebugOptions.forceNoAccessibility && AXIsProcessTrusted()
+    }
+
+    static var isSecureInputEnabled: Bool {
+        IsSecureEventInputEnabled()
     }
 
     static func requestPastingTrust() {

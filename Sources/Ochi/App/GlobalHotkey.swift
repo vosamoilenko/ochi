@@ -98,32 +98,61 @@ final class GlobalHotkey {
 
 @MainActor
 final class HotkeySlot {
-    private let hotkey: GlobalHotkey
-    private let action: () -> Void
+    private let claimBinding: (HotkeyBinding) -> Bool
+    private let releaseBinding: () -> Void
     private var active: HotkeyBinding?
+    private var desired: HotkeyBinding?
+
+    var isRegistered: Bool { active != nil }
 
     init(_ chord: Chord, action: @escaping () -> Void) {
-        self.hotkey = GlobalHotkey(id: chord.hotkeyID)
-        self.action = action
+        let hotkey = GlobalHotkey(id: chord.hotkeyID)
+        self.claimBinding = { binding in
+            hotkey.register(keyCode: binding.keyCode, modifiers: binding.modifiers, action: action)
+        }
+        self.releaseBinding = { hotkey.unregister() }
+    }
+
+    init(
+        claim: @escaping (HotkeyBinding) -> Bool,
+        release: @escaping () -> Void = {}
+    ) {
+        self.claimBinding = claim
+        self.releaseBinding = release
     }
 
     @discardableResult
     func rebind(_ binding: HotkeyBinding) -> Bool {
-        if claim(binding) {
+        if claimBinding(binding) {
             active = binding
+            desired = binding
             return true
         }
-        if let active, claim(active) { return false }
+        if let active, claimBinding(active) {
+            desired = active
+            return false
+        }
+        active = nil
+        desired = binding
+        return false
+    }
+
+    /// Re-registers the active binding on wake/session switches, or retries a previously unclaimed desired binding.
+    @discardableResult
+    func recover(forceReregister: Bool) -> Bool {
+        guard let target = active ?? desired else { return false }
+        if !forceReregister && isRegistered { return true }
+        if claimBinding(target) {
+            active = target
+            return true
+        }
         active = nil
         return false
     }
 
     func unregister() {
-        hotkey.unregister()
+        releaseBinding()
         active = nil
-    }
-
-    private func claim(_ binding: HotkeyBinding) -> Bool {
-        hotkey.register(keyCode: binding.keyCode, modifiers: binding.modifiers, action: action)
+        desired = nil
     }
 }
