@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Camera, Command, Download, Mic, RefreshCw, Settings as SettingsIcon } from "lucide-react";
+import { Camera, Command, Contrast, Download, Mic, RefreshCw, Settings as SettingsIcon } from "lucide-react";
 import {
   downloadDictationModel,
   eraseVault,
@@ -23,10 +23,11 @@ import type {
   StorageUsage,
 } from "../types/ochi";
 
-type TabId = "general" | "shortcuts" | "capture" | "dictation";
+type TabId = "general" | "appearance" | "shortcuts" | "capture" | "dictation";
 
 const TABS: { id: TabId; label: string; icon: typeof SettingsIcon }[] = [
   { id: "general", label: "General", icon: SettingsIcon },
+  { id: "appearance", label: "Appearance", icon: Contrast },
   { id: "shortcuts", label: "Shortcuts", icon: Command },
   { id: "capture", label: "Capture", icon: Camera },
   { id: "dictation", label: "Dictation", icon: Mic },
@@ -66,7 +67,15 @@ const FALLBACK_SETTINGS: AppSettings = {
   dictationMicDevice: "",
   dictationLivePreview: true,
   eyesEnabled: true,
-  eyesSize: 0.62,
+  eyesSize: 0.52,
+  eyesFollowsPointer: true,
+  eyesSleepEnabled: true,
+  shelfCardScale: 0.72,
+  shelfFrameStyle: "print",
+  shelfImageFit: "crop",
+  shelfCodeTheme: "muted",
+  glassMaterial: "clear",
+  glassTint: "none",
 };
 
 export function SettingsView({ initialTab = "general" }: { initialTab?: string }) {
@@ -338,6 +347,160 @@ export function SettingsView({ initialTab = "general" }: { initialTab?: string }
                     Wipe All
                   </button>
                 </div>
+              </Row>
+            </Section>
+          </>
+        )}
+
+        {tab === "appearance" && (
+          <>
+            <Section title="Notch Eyes">
+              <ToggleRow
+                label="Show notch eyes"
+                detail="Draws Ochi's animated face at the top center of your display."
+                checked={settings.eyesEnabled}
+                onChange={(v) => void patch((s) => ({ ...s, eyesEnabled: v }))}
+              />
+              <Divider />
+              <Row
+                label={`Eye size (${settings.eyesSize.toFixed(2)})`}
+                detail="Height of the eyes inside the top-center island."
+              >
+                <input
+                  type="range"
+                  min={0.2}
+                  max={0.9}
+                  step={0.02}
+                  disabled={!settings.eyesEnabled}
+                  value={settings.eyesSize}
+                  onChange={(e) =>
+                    void patch((s) => ({ ...s, eyesSize: Number(e.target.value) }))
+                  }
+                  style={{ width: 150 }}
+                />
+              </Row>
+              <Divider />
+              <ToggleRow
+                label="Follow pointer"
+                detail="Eyes track the cursor across your display."
+                checked={settings.eyesFollowsPointer}
+                onChange={(v) => void patch((s) => ({ ...s, eyesFollowsPointer: v }))}
+              />
+              <Divider />
+              <ToggleRow
+                label="Sleep when idle"
+                detail="Closes and dims the eyes when the PC sits quiet."
+                checked={settings.eyesSleepEnabled}
+                onChange={(v) => void patch((s) => ({ ...s, eyesSleepEnabled: v }))}
+              />
+            </Section>
+
+            <Section title="Shelf & Cards">
+              <Row
+                label={`Card size (${settings.shelfCardScale.toFixed(2)})`}
+                detail="Scales clipboard cards and shelf height."
+              >
+                <input
+                  type="range"
+                  min={0.5}
+                  max={1.0}
+                  step={0.02}
+                  value={settings.shelfCardScale}
+                  onChange={(e) =>
+                    void patch((s) => ({ ...s, shelfCardScale: Number(e.target.value) }))
+                  }
+                  style={{ width: 150 }}
+                />
+              </Row>
+              <Divider />
+              <Row label="Frame style" detail="Print places the app badge on a bright mat under each card.">
+                <Segmented<"none" | "even" | "print">
+                  value={settings.shelfFrameStyle}
+                  options={[
+                    { value: "none", label: "None" },
+                    { value: "even", label: "Even" },
+                    { value: "print", label: "Print" },
+                  ]}
+                  onChange={(shelfFrameStyle) => void patch((s) => ({ ...s, shelfFrameStyle }))}
+                />
+              </Row>
+              <Divider />
+              <Row label="Image fit" detail="How screenshots and copied images fill their card.">
+                <Segmented<"crop" | "fit" | "aspect">
+                  value={settings.shelfImageFit}
+                  options={[
+                    { value: "crop", label: "Crop" },
+                    { value: "fit", label: "Fit" },
+                    { value: "aspect", label: "Aspect" },
+                  ]}
+                  onChange={(shelfImageFit) => void patch((s) => ({ ...s, shelfImageFit }))}
+                />
+              </Row>
+              <Divider />
+              <Row label="Code theme" detail="Syntax highlight palette for detected code clips.">
+                <Segmented<"muted" | "vivid" | "mono">
+                  value={settings.shelfCodeTheme}
+                  options={[
+                    { value: "muted", label: "Muted" },
+                    { value: "vivid", label: "Vivid" },
+                    { value: "mono", label: "Mono" },
+                  ]}
+                  onChange={(shelfCodeTheme) => void patch((s) => ({ ...s, shelfCodeTheme }))}
+                />
+              </Row>
+            </Section>
+
+            <Section title="Shell Glass">
+              <Row label="Material" detail="Surface translucency behind the clipboard shelf.">
+                <Segmented<"clear" | "regular" | "off">
+                  value={settings.glassMaterial}
+                  options={[
+                    { value: "clear", label: "Clear" },
+                    { value: "regular", label: "Regular" },
+                    { value: "off", label: "Off" },
+                  ]}
+                  onChange={(glassMaterial) => void patch((s) => ({ ...s, glassMaterial }))}
+                />
+              </Row>
+              <Divider />
+              <Row label="Tint" detail="Subtle color wash applied over the glass material.">
+                <Segmented<"none" | "white" | "amber">
+                  value={settings.glassTint}
+                  options={[
+                    { value: "none", label: "None" },
+                    { value: "white", label: "White" },
+                    { value: "amber", label: "Amber" },
+                  ]}
+                  onChange={(glassTint) => void patch((s) => ({ ...s, glassTint }))}
+                />
+              </Row>
+            </Section>
+
+            <Section title="Defaults">
+              <Row
+                label="Reset appearance"
+                detail="Restores notch eyes, shelf cards, and glass defaults."
+              >
+                <button
+                  className="ochi-chip"
+                  onClick={() =>
+                    void patch((s) => ({
+                      ...s,
+                      eyesEnabled: FALLBACK_SETTINGS.eyesEnabled,
+                      eyesSize: FALLBACK_SETTINGS.eyesSize,
+                      eyesFollowsPointer: FALLBACK_SETTINGS.eyesFollowsPointer,
+                      eyesSleepEnabled: FALLBACK_SETTINGS.eyesSleepEnabled,
+                      shelfCardScale: FALLBACK_SETTINGS.shelfCardScale,
+                      shelfFrameStyle: FALLBACK_SETTINGS.shelfFrameStyle,
+                      shelfImageFit: FALLBACK_SETTINGS.shelfImageFit,
+                      shelfCodeTheme: FALLBACK_SETTINGS.shelfCodeTheme,
+                      glassMaterial: FALLBACK_SETTINGS.glassMaterial,
+                      glassTint: FALLBACK_SETTINGS.glassTint,
+                    }))
+                  }
+                >
+                  Reset
+                </button>
               </Row>
             </Section>
           </>

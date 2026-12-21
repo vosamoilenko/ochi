@@ -40,6 +40,8 @@ pub struct EyesEngine {
     blink_timer: f32,
     blink_phase: f32,
     idle_secs: f32,
+    follows_pointer: bool,
+    sleep_enabled: bool,
     surface: SurfaceState,
 }
 
@@ -53,6 +55,8 @@ impl Default for EyesEngine {
             blink_timer: 3.4,
             blink_phase: 0.0,
             idle_secs: 0.0,
+            follows_pointer: true,
+            sleep_enabled: true,
             surface: SurfaceState::default(),
         }
     }
@@ -61,7 +65,22 @@ impl Default for EyesEngine {
 impl EyesEngine {
     pub const SLEEP_AFTER_SECS: f32 = 90.0;
 
+    pub fn set_behavior(&mut self, follows_pointer: bool, sleep_enabled: bool) {
+        self.follows_pointer = follows_pointer;
+        self.sleep_enabled = sleep_enabled;
+        if !follows_pointer {
+            self.target_x = 0.0;
+            self.target_y = 0.0;
+        }
+        if !sleep_enabled {
+            self.idle_secs = 0.0;
+        }
+    }
+
     pub fn set_pointer_normalized(&mut self, nx: f32, ny: f32) {
+        if !self.follows_pointer {
+            return;
+        }
         let clamped_x = nx.clamp(-1.0, 1.0);
         let clamped_y = ny.clamp(-1.0, 1.0);
         if (clamped_x - self.target_x).abs() > 0.004 || (clamped_y - self.target_y).abs() > 0.004 {
@@ -82,7 +101,8 @@ impl EyesEngine {
         let dt = dt_secs.clamp(0.0, 0.25);
         self.idle_secs += dt;
 
-        let sleeping = self.idle_secs >= Self::SLEEP_AFTER_SECS
+        let sleeping = self.sleep_enabled
+            && self.idle_secs >= Self::SLEEP_AFTER_SECS
             && !self.surface.recording
             && !self.surface.transcribing;
 

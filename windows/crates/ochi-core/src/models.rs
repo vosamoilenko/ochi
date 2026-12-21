@@ -228,6 +228,44 @@ pub struct AppSettings {
     pub dictation_live_preview: bool,
     pub eyes_enabled: bool,
     pub eyes_size: f32,
+    #[serde(default = "default_true")]
+    pub eyes_follows_pointer: bool,
+    #[serde(default = "default_true")]
+    pub eyes_sleep_enabled: bool,
+    #[serde(default = "default_card_scale")]
+    pub shelf_card_scale: f32,
+    #[serde(default = "default_frame_style")]
+    pub shelf_frame_style: String,
+    #[serde(default = "default_image_fit")]
+    pub shelf_image_fit: String,
+    #[serde(default = "default_code_theme")]
+    pub shelf_code_theme: String,
+    #[serde(default = "default_glass_material")]
+    pub glass_material: String,
+    #[serde(default = "default_glass_tint")]
+    pub glass_tint: String,
+}
+
+fn default_true() -> bool {
+    true
+}
+fn default_card_scale() -> f32 {
+    0.72
+}
+fn default_frame_style() -> String {
+    "print".to_string()
+}
+fn default_image_fit() -> String {
+    "crop".to_string()
+}
+fn default_code_theme() -> String {
+    "muted".to_string()
+}
+fn default_glass_material() -> String {
+    "clear".to_string()
+}
+fn default_glass_tint() -> String {
+    "none".to_string()
 }
 
 impl Default for AppSettings {
@@ -251,7 +289,15 @@ impl Default for AppSettings {
             dictation_mic_device: String::new(),
             dictation_live_preview: true,
             eyes_enabled: true,
-            eyes_size: 0.62,
+            eyes_size: 0.52,
+            eyes_follows_pointer: true,
+            eyes_sleep_enabled: true,
+            shelf_card_scale: 0.72,
+            shelf_frame_style: "print".to_string(),
+            shelf_image_fit: "crop".to_string(),
+            shelf_code_theme: "muted".to_string(),
+            glass_material: "clear".to_string(),
+            glass_tint: "none".to_string(),
         }
     }
 }

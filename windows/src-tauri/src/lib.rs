@@ -252,6 +252,11 @@ fn save_settings(
         .lock()
         .unwrap()
         .update_settings(settings.input_overlay.clone());
+    state
+        .eyes
+        .lock()
+        .unwrap()
+        .set_behavior(settings.eyes_follows_pointer, settings.eyes_sleep_enabled);
 
     if let Some(eyes_win) = app.get_webview_window("eyes") {
         if settings.eyes_enabled {
@@ -571,12 +576,15 @@ pub fn run() {
                 ..Default::default()
             };
 
+            let mut eyes_engine = EyesEngine::default();
+            eyes_engine.set_behavior(settings.eyes_follows_pointer, settings.eyes_sleep_enabled);
+
             let state = Arc::new(AppState {
                 data_dir,
                 store: Mutex::new(store),
                 settings: Mutex::new(settings.clone()),
                 gestures: Mutex::new(ModifierGestureRouter::default()),
-                eyes: Mutex::new(EyesEngine::default()),
+                eyes: Mutex::new(eyes_engine),
                 input_overlay: Mutex::new(overlay_reducer),
                 dictation_status: Mutex::new(dictation_status),
                 recording_status: Mutex::new(recording_status),

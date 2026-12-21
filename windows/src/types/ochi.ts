@@ -75,6 +75,14 @@ export interface AppSettings {
   dictationLivePreview: boolean;
   eyesEnabled: boolean;
   eyesSize: number;
+  eyesFollowsPointer: boolean;
+  eyesSleepEnabled: boolean;
+  shelfCardScale: number;
+  shelfFrameStyle: "none" | "even" | "print";
+  shelfImageFit: "crop" | "fit" | "aspect";
+  shelfCodeTheme: "muted" | "vivid" | "mono";
+  glassMaterial: "clear" | "regular" | "off";
+  glassTint: "none" | "white" | "amber";
 }
 
 export type EyeMood = "neutral" | "focused" | "recording" | "transcribing" | "sleepy" | "happy";
