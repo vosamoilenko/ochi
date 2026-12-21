@@ -2,12 +2,14 @@ import AVFoundation
 import AppKit
 import CaptureCore
 import CaptureStudio
+import OchiEyes
 import SwiftUI
 import UniformTypeIdentifiers
 
 struct SettingsView: View {
     enum Tab: String, CaseIterable, Identifiable {
         case general
+        case appearance
         case shortcuts
         case capture
         case dictation
@@ -17,6 +19,7 @@ struct SettingsView: View {
         var label: String {
             switch self {
             case .general: "General"
+            case .appearance: "Appearance"
             case .shortcuts: "Shortcuts"
             case .capture: "Capture"
             case .dictation: "Dictation"
@@ -26,6 +29,7 @@ struct SettingsView: View {
         var symbol: String {
             switch self {
             case .general: "gearshape"
+            case .appearance: "circle.lefthalf.filled"
             case .shortcuts: "command"
             case .capture: "camera.viewfinder"
             case .dictation: "waveform"
@@ -151,6 +155,12 @@ struct SettingsView: View {
                     privacyAndSecrets
                     storage
                     about
+                case .appearance:
+                    appearanceEyes
+                    appearanceShelf
+                    appearanceGlass
+                    appearanceDictationIndicator
+                    appearanceReset
                 case .shortcuts:
                     if secureInputActive {
                         secureInputWarning
@@ -514,6 +524,188 @@ struct SettingsView: View {
                             : Token.Palette.boneWhite
                     )
                     .textSelection(.enabled)
+            }
+        }
+    }
+
+    // MARK: Appearance
+
+    private var appearanceEyes: some View {
+        SettingsSection(title: "Notch Eyes") {
+            SettingsRow(
+                label: "Show notch eyes",
+                detail: "Draws the animated face beside the notch when the shelf is closed."
+            ) {
+                Toggle("", isOn: $preferences.eyes.isEnabled)
+                    .labelsHidden()
+                    .toggleStyle(NotchSwitchStyle())
+            }
+
+            RowDivider()
+
+            SettingsRow(
+                label: "Placement",
+                detail: "Single wing beside the cutout, or split one eye per side."
+            ) {
+                GlassSegmented(
+                    options: WingSide.allCases,
+                    title: { $0.label },
+                    selection: $preferences.eyes.wingSide
+                )
+            }
+            .disabled(!preferences.eyes.isEnabled)
+
+            RowDivider()
+
+            SettingsSlider(
+                label: "Eye size",
+                detail: "Height of the eyes inside the notch band.",
+                value: $preferences.eyes.eyeSize,
+                range: EyesAppearance.eyeSizeRange,
+                format: "%.2f",
+                step: 0.02
+            )
+            .disabled(!preferences.eyes.isEnabled)
+
+            RowDivider()
+
+            SettingsRow(
+                label: "Follow pointer",
+                detail: "Eyes track the cursor across your displays."
+            ) {
+                Toggle("", isOn: $preferences.eyes.followsPointer)
+                    .labelsHidden()
+                    .toggleStyle(NotchSwitchStyle())
+            }
+            .disabled(!preferences.eyes.isEnabled)
+
+            RowDivider()
+
+            SettingsRow(
+                label: "Sleep when idle",
+                detail: "Closes and dims the eyes when the Mac sits quiet."
+            ) {
+                Toggle("", isOn: $preferences.eyes.sleepEnabled)
+                    .labelsHidden()
+                    .toggleStyle(NotchSwitchStyle())
+            }
+            .disabled(!preferences.eyes.isEnabled)
+        }
+    }
+
+    private var appearanceShelf: some View {
+        SettingsSection(title: "Shelf & Cards") {
+            SettingsSlider(
+                label: "Card size",
+                detail: "Scales clip cards and the expanded shelf height.",
+                value: $preferences.shelf.cardScale,
+                range: ShelfSettings.cardScaleRange,
+                format: "%.2f",
+                step: 0.02
+            )
+
+            RowDivider()
+
+            SettingsRow(
+                label: "Frame style",
+                detail: "Print places the app badge on a bright mat under each card."
+            ) {
+                GlassSegmented(
+                    options: ShelfSettings.FrameStyle.allCases,
+                    title: { $0.label },
+                    selection: $preferences.shelf.frameStyle
+                )
+            }
+
+            RowDivider()
+
+            SettingsRow(
+                label: "Image fit",
+                detail: "How screenshots and copied images fill their card."
+            ) {
+                GlassSegmented(
+                    options: ShelfSettings.ImageFit.allCases,
+                    title: { $0.label },
+                    selection: $preferences.shelf.imageFit
+                )
+            }
+
+            RowDivider()
+
+            SettingsRow(
+                label: "Code theme",
+                detail: "Syntax highlight palette for detected code clips."
+            ) {
+                GlassSegmented(
+                    options: ShelfSettings.CodeTheme.allCases,
+                    title: { $0.label },
+                    selection: $preferences.shelf.codeTheme
+                )
+            }
+        }
+    }
+
+    private var appearanceGlass: some View {
+        SettingsSection(title: "Shell Glass") {
+            SettingsRow(
+                label: "Material",
+                detail: "Liquid Glass translucency behind the clipboard shelf."
+            ) {
+                GlassSegmented(
+                    options: GlassSettings.Material.allCases,
+                    title: { $0.label },
+                    selection: $preferences.glass.material
+                )
+            }
+
+            RowDivider()
+
+            SettingsRow(
+                label: "Tint",
+                detail: "Subtle color wash applied over the glass material."
+            ) {
+                GlassSegmented(
+                    options: GlassSettings.Tint.allCases,
+                    title: { $0.label },
+                    selection: $preferences.glass.tint
+                )
+            }
+            .disabled(preferences.glass.material == .off)
+        }
+    }
+
+    private var appearanceDictationIndicator: some View {
+        SettingsSection(title: "Dictation Indicator") {
+            SettingsRow(
+                label: "Style",
+                detail: "Visual shown at the notch while recording speech."
+            ) {
+                GlassSegmented(
+                    options: VizIndicator.allCases,
+                    title: { $0.title },
+                    selection: $preferences.viz.indicator
+                )
+            }
+
+            RowDivider()
+
+            VizPaletteChooser(selection: $preferences.viz.palette)
+        }
+    }
+
+    private var appearanceReset: some View {
+        SettingsSection(title: "Defaults") {
+            SettingsRow(
+                label: "Reset appearance",
+                detail: "Restores notch eyes, shelf cards, glass, and dictation indicator defaults."
+            ) {
+                ChipButton(title: "Reset") {
+                    preferences.eyes = EyesAppearance()
+                    preferences.shelf = ShelfSettings()
+                    preferences.glass = GlassSettings()
+                    preferences.viz.indicator = VizSettings().indicator
+                    preferences.viz.palette = VizSettings().palette
+                }
             }
         }
     }

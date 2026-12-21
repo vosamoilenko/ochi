@@ -1,4 +1,5 @@
 import Foundation
+import OchiEyes
 import Testing
 
 @testable import Ochi
@@ -11,7 +12,28 @@ import Testing
     }
 
     @Test func settingsShowsOnlyCoreTabs() {
-        #expect(SettingsView.Tab.allCases == [.general, .shortcuts, .capture, .dictation])
+        #expect(SettingsView.Tab.allCases == [.general, .appearance, .shortcuts, .capture, .dictation])
+    }
+
+    @Test func eyesAppearanceClampsAndPersists() {
+        let suite = "com.ochi.tests.eyes-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let prefs = Preferences(defaults: defaults)
+        prefs.eyes = EyesAppearance(
+            isEnabled: false,
+            wingSide: .both,
+            eyeSize: 9.0,
+            followsPointer: false,
+            sleepEnabled: false
+        )
+        prefs.flushPending()
+
+        #expect(prefs.eyes.eyeSize == EyesAppearance.eyeSizeRange.upperBound)
+
+        let reloaded = Preferences(defaults: defaults)
+        #expect(reloaded.eyes == prefs.eyes)
     }
 
     @Test func everyChordHasExactlyOneRow() {

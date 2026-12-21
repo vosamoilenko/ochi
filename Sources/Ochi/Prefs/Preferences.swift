@@ -1,5 +1,6 @@
 import AnnotationTools
 import Foundation
+import OchiEyes
 import Observation
 import Security
 
@@ -188,6 +189,16 @@ final class Preferences {
         }
     }
 
+    var eyes: EyesAppearance {
+        didSet {
+            let clamped = eyes.clamped
+            if clamped != eyes { eyes = clamped; return }
+            guard clamped != oldValue else { return }
+            writeEncoded(clamped, Key.eyes)
+            scheduleFlush()
+        }
+    }
+
     var notch: NotchMetrics {
         didSet {
             let clamped = notch.clamped
@@ -344,6 +355,7 @@ final class Preferences {
             ?? .transcribePaneDefault
         transcribeInputDeviceUID = defaults.string(forKey: Key.transcribeInputDeviceUID) ?? ""
         glass = (Self.decode(GlassSettings.self, defaults, Key.glass) ?? GlassSettings()).clamped
+        eyes = (Self.decode(EyesAppearance.self, defaults, Key.eyes) ?? EyesAppearance()).clamped
         notch = (Self.decode(NotchMetrics.self, defaults, Key.notch) ?? NotchMetrics()).clamped
         var storedShelf = (Self.decode(ShelfSettings.self, defaults, Key.shelf) ?? ShelfSettings()).clamped
         if let override = DebugOptions.cardScale { storedShelf.cardScale = override }
@@ -393,6 +405,7 @@ final class Preferences {
         static let seenWelcome = "hasSeenWelcome"
         static let launchAtLogin = "launchAtLogin"
         static let glass = "glassSettings"
+        static let eyes = "eyesAppearance"
         static let notch = "notchMetrics"
         static let shelf = "shelfSettings"
         static let viz = "vizSettings"

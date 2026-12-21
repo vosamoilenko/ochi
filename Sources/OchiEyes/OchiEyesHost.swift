@@ -19,6 +19,58 @@ public struct SurfaceState: Equatable, Sendable {
     }
 }
 
+/// Curated user-facing controls for the notch eyes, keeping internal tuning encapsulated inside `OchiEyes`.
+public struct EyesAppearance: Codable, Equatable, Sendable {
+    public var isEnabled: Bool = true
+    public var wingSide: WingSide = .right
+    public var eyeSize: Double = 0.52
+    public var followsPointer: Bool = true
+    public var sleepEnabled: Bool = true
+
+    public static let eyeSizeRange: ClosedRange<Double> = EyesSettings.eyeSizeRange
+
+    public init(
+        isEnabled: Bool = true,
+        wingSide: WingSide = .right,
+        eyeSize: Double = 0.52,
+        followsPointer: Bool = true,
+        sleepEnabled: Bool = true
+    ) {
+        self.isEnabled = isEnabled
+        self.wingSide = wingSide
+        self.eyeSize = eyeSize
+        self.followsPointer = followsPointer
+        self.sleepEnabled = sleepEnabled
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = EyesAppearance()
+        isEnabled = (try? container.decode(Bool.self, forKey: .isEnabled)) ?? defaults.isEnabled
+        wingSide = (try? container.decode(WingSide.self, forKey: .wingSide)) ?? defaults.wingSide
+        eyeSize = (try? container.decode(Double.self, forKey: .eyeSize)) ?? defaults.eyeSize
+        followsPointer = (try? container.decode(Bool.self, forKey: .followsPointer)) ?? defaults.followsPointer
+        sleepEnabled = (try? container.decode(Bool.self, forKey: .sleepEnabled)) ?? defaults.sleepEnabled
+    }
+
+    public var clamped: EyesAppearance {
+        var copy = self
+        copy.eyeSize = Self.eyeSizeRange.clamp(eyeSize)
+        return copy
+    }
+
+    fileprivate func applied(to base: EyesSettings = EyesSettings()) -> EyesSettings {
+        var settings = base
+        let c = clamped
+        settings.isEnabled = c.isEnabled
+        settings.wingSide = c.wingSide
+        settings.eyeSize = c.eyeSize
+        settings.followsPointer = c.followsPointer
+        settings.sleepEnabled = c.sleepEnabled
+        return settings.clamped
+    }
+}
+
 /// Hosts the always-on notch eyes in-process and keeps them synchronized with the active display,
 /// pointer gaze, and Ochi's notch surfaces (clipboard panel, dictation pill, recording HUD).
 @MainActor
@@ -34,9 +86,8 @@ public final class OchiEyesHost {
     private var currentScreen: NSScreen?
     private var isRunning = false
 
-    public init() {
-        var settings = EyesSettings()
-        settings.isEnabled = true
+    public init(appearance: EyesAppearance = EyesAppearance()) {
+        let settings = appearance.applied()
         eyes = EyesWindowController(settings: settings)
         pointerChannel = EyesPointerChannel(
             sink: eyes.model,
@@ -44,6 +95,17 @@ public final class OchiEyesHost {
             isEnabled: settings.followsPointer
         )
         appChannel = EyesAppChannel(sink: eyes.model)
+    }
+
+    public func updateAppearance(_ appearance: EyesAppearance) {
+        let settings = appearance.applied()
+        eyes.update(settings: settings)
+        if pointerChannel.isEnabled != settings.followsPointer {
+            pointerChannel.isEnabled = settings.followsPointer
+            if !settings.followsPointer {
+                pointerChannel.reset()
+            }
+        }
     }
 
     public func start() {
