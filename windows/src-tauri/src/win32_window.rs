@@ -155,11 +155,13 @@ pub fn send_ctrl_v() {}
 
 #[cfg(windows)]
 pub fn configure_overlay_window(window: &WebviewWindow, click_through: bool, no_activate: bool) {
+    use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{
         GetWindowLongW, SetWindowLongW, GWL_EXSTYLE, WS_EX_LAYERED, WS_EX_NOACTIVATE,
         WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
     };
-    if let Ok(hwnd) = window.hwnd() {
+    if let Ok(raw_hwnd) = window.hwnd() {
+        let hwnd = HWND(raw_hwnd.0);
         unsafe {
             let mut style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
             style |= WS_EX_TOOLWINDOW.0 | WS_EX_LAYERED.0;
