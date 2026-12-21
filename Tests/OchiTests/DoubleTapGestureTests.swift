@@ -34,14 +34,23 @@ import Testing
 
     @Test func aKeyOrClickBetweenTapsStartsOver() {
         let fired = run([
-            shift(true, at: 0), shift(false, at: 0.08), .interruption, shift(true, at: 0.2), shift(false, at: 0.28),
+            shift(true, at: 0), shift(false, at: 0.08), .interruption(), shift(true, at: 0.2), shift(false, at: 0.28),
         ])
         #expect(!fired.contains(true))
     }
 
+    @Test func aKeyOrClickBeforeDoubleTapDoesNotSwallowFirstTap() {
+        let fired = run([
+            .interruption(),
+            shift(true, at: 0.2), shift(false, at: 0.28),
+            shift(true, at: 0.4), shift(false, at: 0.48),
+        ])
+        #expect(fired == [false, false, false, false, true])
+    }
+
     @Test func aCapitalLetterDoesNotCountAsATap() {
         let fired = run([
-            shift(true, at: 0), .interruption, shift(false, at: 0.08), shift(true, at: 0.2), shift(false, at: 0.28),
+            shift(true, at: 0), .interruption(), shift(false, at: 0.08), shift(true, at: 0.2), shift(false, at: 0.28),
         ])
         #expect(!fired.contains(true))
     }
@@ -96,7 +105,7 @@ import Testing
 
     @Test func keyOrExtraModifierInterruptsChord() {
         let byKey = run([
-            mods(1, at: 0.0), mods(2, at: 0.02), .interruption, mods(0, at: 0.08),
+            mods(1, at: 0.0), mods(2, at: 0.02), .interruption(), mods(0, at: 0.08),
             mods(2, at: 0.20), mods(0, at: 0.26),
         ])
         #expect(!byKey.contains(true))
@@ -106,6 +115,15 @@ import Testing
             mods(2, others: true, at: 0.20), mods(0, at: 0.28),
         ])
         #expect(!byCommand.contains(true))
+    }
+
+    @Test func plainClickBeforeChordDoubleTapStillFires() {
+        let fired = run([
+            .interruption(modifiersHeld: false),
+            mods(2, at: 0.20), mods(0, at: 0.28),
+            mods(2, at: 0.42), mods(0, at: 0.50),
+        ])
+        #expect(fired == [false, false, false, false, true])
     }
 
     @Test func slowSecondChordDoesNotFire() {
@@ -162,5 +180,47 @@ import Testing
         fired.append(contentsOf: router.handleFlags(.maskControl, at: 0.20))
         fired.append(contentsOf: router.handleFlags([], at: 0.26))
         #expect(fired.isEmpty)
+    }
+
+    @Test func plainTypingOrClickBeforeDoubleTapsStillFiresAllGestures() {
+        var router = ModifierGestureRouter()
+
+        router.handleInterruption(flags: [])
+        var fired: [ModifierGestureRouter.Action] = []
+        fired.append(contentsOf: router.handleFlags(.maskControl, at: 1.00))
+        fired.append(contentsOf: router.handleFlags([], at: 1.06))
+        fired.append(contentsOf: router.handleFlags(.maskControl, at: 1.18))
+        fired.append(contentsOf: router.handleFlags([], at: 1.24))
+        #expect(fired == [.dictate])
+
+        router.handleInterruption(flags: [])
+        fired = []
+        fired.append(contentsOf: router.handleFlags(.maskShift, at: 2.00))
+        fired.append(contentsOf: router.handleFlags([], at: 2.06))
+        fired.append(contentsOf: router.handleFlags(.maskShift, at: 2.18))
+        fired.append(contentsOf: router.handleFlags([], at: 2.24))
+        #expect(fired == [.draw])
+
+        router.handleInterruption(flags: [])
+        fired = []
+        fired.append(contentsOf: router.handleFlags([.maskControl, .maskShift], at: 3.00))
+        fired.append(contentsOf: router.handleFlags([], at: 3.06))
+        fired.append(contentsOf: router.handleFlags([.maskControl, .maskShift], at: 3.18))
+        fired.append(contentsOf: router.handleFlags([], at: 3.24))
+        #expect(fired == [.videoRecord])
+    }
+
+    @Test func clearFlagsInterruptionHealsMissedModifierRelease() {
+        // Simulates a dropped flagsChanged key-up (e.g. during Secure Input) followed by a normal click.
+        var router = ModifierGestureRouter()
+        _ = router.handleFlags([.maskCommand, .maskControl], at: 0.00)
+        // Release event dropped; next user click arrives with empty flags.
+        router.handleInterruption(flags: [])
+        var fired: [ModifierGestureRouter.Action] = []
+        fired.append(contentsOf: router.handleFlags(.maskControl, at: 1.00))
+        fired.append(contentsOf: router.handleFlags([], at: 1.06))
+        fired.append(contentsOf: router.handleFlags(.maskControl, at: 1.18))
+        fired.append(contentsOf: router.handleFlags([], at: 1.24))
+        #expect(fired == [.dictate])
     }
 }

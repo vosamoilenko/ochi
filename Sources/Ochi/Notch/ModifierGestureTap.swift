@@ -92,7 +92,8 @@ final class ModifierGestureTap {
 
         switch type {
         case .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown:
-            MainActor.assumeIsolated { owner.router.handleInterruption() }
+            let flags = event.flags
+            MainActor.assumeIsolated { owner.router.handleInterruption(flags: flags) }
         case .flagsChanged:
             let flags = event.flags
             let now = ProcessInfo.processInfo.systemUptime
