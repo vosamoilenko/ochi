@@ -215,6 +215,11 @@ public final class CaptureStudio: NSObject, NSWindowDelegate, ObservableObject {
             .joined(separator: " · ")
     }
 
+    public func recoverHotkeys(forceReregister: Bool = true) {
+        guard forceReregister || !shortcutConflict.isEmpty else { return }
+        _ = registerKeys(family: family)
+    }
+
     @discardableResult
     func registerKeys(family: Int) -> [String] {
         let modifiers = UInt32(Self.modifiers(family: family))

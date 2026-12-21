@@ -11,7 +11,8 @@ struct DoubleTapGesture: Equatable, Sendable {
 
     enum Input: Equatable, Sendable {
         case modifiers(held: Bool, others: Bool, at: TimeInterval)
-        case interruption
+        /// `modifiersHeld == nil` falls back to this gesture's tracked held state; live callers pass `event.flags`.
+        case interruption(modifiersHeld: Bool? = nil)
     }
 
     private var pressedAt: TimeInterval?
@@ -23,7 +24,11 @@ struct DoubleTapGesture: Equatable, Sendable {
 
     func next(_ input: Input) -> (state: DoubleTapGesture, fired: Bool) {
         guard case let .modifiers(held, others, at) = input else {
-            return (DoubleTapGesture(awaitsClear: true), false)
+            if case let .interruption(modifiersHeld) = input {
+                let needsClear = modifiersHeld ?? (pressedAt != nil || awaitsClear)
+                return (DoubleTapGesture(awaitsClear: needsClear), false)
+            }
+            return (DoubleTapGesture(), false)
         }
         if others {
             return (DoubleTapGesture(awaitsClear: true), false)
@@ -56,7 +61,8 @@ struct ChordDoubleTapGesture: Equatable, Sendable {
 
     enum Input: Equatable, Sendable {
         case modifiers(heldCount: Int, required: Int, others: Bool, at: TimeInterval)
-        case interruption
+        /// `modifiersHeld == nil` falls back to this gesture's tracked held state; live callers pass `event.flags`.
+        case interruption(modifiersHeld: Bool? = nil)
     }
 
     private var pressedAt: TimeInterval?
@@ -67,7 +73,11 @@ struct ChordDoubleTapGesture: Equatable, Sendable {
 
     func next(_ input: Input) -> (state: ChordDoubleTapGesture, fired: Bool) {
         guard case let .modifiers(heldCount, required, others, at) = input else {
-            return (ChordDoubleTapGesture(awaitsClear: true), false)
+            if case let .interruption(modifiersHeld) = input {
+                let needsClear = modifiersHeld ?? (pressedAt != nil || awaitsClear)
+                return (ChordDoubleTapGesture(awaitsClear: needsClear), false)
+            }
+            return (ChordDoubleTapGesture(), false)
         }
         if others {
             return (ChordDoubleTapGesture(awaitsClear: true), false)
@@ -133,10 +143,19 @@ struct ModifierGestureRouter: Equatable, Sendable {
     private var draw = DoubleTapGesture()
     private var videoRecord = ChordDoubleTapGesture()
 
-    mutating func handleInterruption() {
-        dictate = dictate.next(.interruption).state
-        draw = draw.next(.interruption).state
-        videoRecord = videoRecord.next(.interruption).state
+    mutating func reset() {
+        dictate = DoubleTapGesture()
+        draw = DoubleTapGesture()
+        videoRecord = ChordDoubleTapGesture()
+    }
+
+    mutating func handleInterruption(flags: CGEventFlags? = nil) {
+        let dictateHeld = flags.map { $0.contains(.maskControl) }
+        let drawHeld = flags.map { $0.contains(.maskShift) }
+        let videoHeld = flags.map { $0.contains(.maskControl) || $0.contains(.maskShift) }
+        dictate = dictate.next(.interruption(modifiersHeld: dictateHeld)).state
+        draw = draw.next(.interruption(modifiersHeld: drawHeld)).state
+        videoRecord = videoRecord.next(.interruption(modifiersHeld: videoHeld)).state
     }
 
     mutating func handleFlags(_ flags: CGEventFlags, at now: TimeInterval) -> [Action] {

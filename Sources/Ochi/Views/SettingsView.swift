@@ -118,6 +118,7 @@ struct SettingsView: View {
     @State private var hoveredChord: Chord?
 
     @State private var isTrusted = Permissions.isTrustedForPasting
+    @State private var secureInputActive = Permissions.isSecureInputEnabled
     @State private var screenCaptureAllowed = CGPreflightScreenCaptureAccess()
     @State private var micAuthStatus = AVCaptureDevice.authorizationStatus(for: .audio)
 
@@ -151,6 +152,9 @@ struct SettingsView: View {
                     storage
                     about
                 case .shortcuts:
+                    if secureInputActive {
+                        secureInputWarning
+                    }
                     clipboardShortcuts
                     captureShortcuts
                 case .capture:
@@ -526,6 +530,20 @@ struct SettingsView: View {
         recordingChord ?? hoveredChord ?? .panel
     }
 
+    private var secureInputWarning: some View {
+        SettingsSection(title: "Shortcut Status") {
+            SettingsRow(
+                label: "Secure Keyboard Entry is active",
+                detail: "Another app (such as a password field or Terminal) has Secure Input enabled.",
+                problem: "macOS blocks global shortcuts and double-tap gestures until that app releases Secure Input."
+            ) {
+                ChipButton(title: "Recheck") {
+                    refreshPermissions()
+                }
+            }
+        }
+    }
+
     private var clipboardShortcuts: some View {
         SettingsSection(title: "Clipboard & Dictation") {
             ForEach(Array(ShortcutRow.all.enumerated()), id: \.element.id) { index, row in
@@ -882,6 +900,7 @@ struct SettingsView: View {
 
     private func refreshPermissions() {
         isTrusted = Permissions.isTrustedForPasting
+        secureInputActive = Permissions.isSecureInputEnabled
         screenCaptureAllowed = CGPreflightScreenCaptureAccess()
         micAuthStatus = AVCaptureDevice.authorizationStatus(for: .audio)
     }
