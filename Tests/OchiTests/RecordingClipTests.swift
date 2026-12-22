@@ -1,3 +1,4 @@
+import AppKit
 import AVFoundation
 import Foundation
 import Testing
@@ -53,5 +54,38 @@ import Testing
         let records = try await store.records()
         #expect(records.count == 1)
         #expect(records.first?.blobFilename == name)
+    }
+
+    @Test func aScreenshotCaptureLandsAsAnImageClipOnTheShelf() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let blobs = try BlobStore(root: root)
+        let store = try ClipStore.inMemory()
+        let model = AppModel(store: store, blobs: blobs)
+        var kicked = 0
+        model.kickRefiners = { await MainActor.run { kicked += 1 } }
+
+        let url = root.appending(path: "Capture shot.png")
+        let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 80, pixelsHigh: 60,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        )!
+        let png = try #require(rep.representation(using: .png, properties: [:]))
+        try png.write(to: url)
+
+        await model.addCapture(url)
+
+        let clip = try #require(model.clips.first)
+        #expect(clip.kind == .image)
+        let name = try #require(clip.blobFilename)
+        #expect(await blobs.blobData(name) == png)
+        #expect(await blobs.thumbnailData(name) != nil)
+        #expect(kicked == 1)
+
+        // Adding the exact same screenshot again deduplicates to one clip.
+        await model.addCapture(url)
+        #expect(model.clips.count == 1)
     }
 }

@@ -1,5 +1,6 @@
 import AnnotationCore
 import AnnotationEditor
+import CaptureCore
 import SwiftUI
 import Observation
 import ImageIO
@@ -1360,7 +1361,54 @@ final class AppModel {
         Task { apply(await paste.copyTranscript(text)) }
     }
 
-    // MARK: Recordings
+    // MARK: Captures
+
+    func addCapture(_ url: URL) async {
+        if Shrink.isVideo(url) {
+            await addRecording(url)
+        } else {
+            await addScreenshot(url)
+        }
+    }
+
+    /// Screenshots from Capture Studio (including Draw on Screen ⌘E) land directly as image clips on the shelf.
+    func addScreenshot(_ url: URL) async {
+        guard let store, let blobs else { return }
+        do {
+            let data = try await Task.detached(priority: .userInitiated) {
+                try Data(contentsOf: url)
+            }.value
+            guard !data.isEmpty else { return }
+            let type = Self.imagePasteboardType(for: url)
+            let payload = ClipPayload.image(data: data, type: type)
+            let hash = payload.contentHash
+            let blobFilename: String? = if try await !store.exists(hash: hash) {
+                try await blobs.store(imageData: data, type: type)
+            } else {
+                nil
+            }
+            let capture = try await store.capture(
+                payload,
+                source: Bundle.main.bundleIdentifier ?? "com.ochi.app",
+                blobFilename: blobFilename,
+                hash: hash
+            )
+            await refresh()
+            if !capture.pruned.isEmpty { collectBlobGarbage() }
+            await kickRefiners?()
+        } catch {
+            NSLog("AppModel: could not add a screenshot to the shelf — \(error)")
+        }
+    }
+
+    private static func imagePasteboardType(for url: URL) -> String {
+        switch url.pathExtension.lowercased() {
+        case "jpg", "jpeg": "public.jpeg"
+        case "heic": "public.heic"
+        case "tif", "tiff": "public.tiff"
+        default: "public.png"
+        }
+    }
 
     /// The shelf keeps a still and the path; the movie itself stays where it was saved.
     func addRecording(_ url: URL) async {

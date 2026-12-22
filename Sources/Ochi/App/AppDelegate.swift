@@ -451,8 +451,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             ),
             openSettings: { [weak self] in self?.settings?.showSettings(tab: .general) },
             anchor: { [weak self] in self?.statusItem?.button },
-            onRecording: { [weak self] url in
-                Task { await self?.model?.addRecording(url) }
+            onCapture: { [weak self] url in
+                Task { await self?.model?.addCapture(url) }
             },
             onStatus: { [weak self] recording, detail in
                 guard let self else { return }
