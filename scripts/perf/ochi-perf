@@ -150,20 +150,20 @@ def run_swift_perf(suites: str, scale: str, out_json: Path, md_out: Path | None,
 
 def cmd_bench(args: argparse.Namespace) -> int:
     out_dir = default_out_dir("bench")
-    out_json = Path(args.out) if args.out else out_dir / "bench.json"
+    out_json = (Path(args.out) if args.out else out_dir / "bench.json").resolve()
     suites = ",".join(args.suites) if args.suites else ""
     return run_swift_perf(
         suites=suites,
         scale=args.scale,
         out_json=out_json,
-        md_out=Path(args.md) if args.md else out_json.with_suffix(".md"),
-        html_out=Path(args.html) if args.html else out_json.with_suffix(".html"),
+        md_out=Path(args.md).resolve() if args.md else out_json.with_suffix(".md"),
+        html_out=Path(args.html).resolve() if args.html else out_json.with_suffix(".html"),
     )
 
 
 def cmd_stress(args: argparse.Namespace) -> int:
     out_dir = default_out_dir("stress")
-    out_json = Path(args.out) if args.out else out_dir / "stress.json"
+    out_json = (Path(args.out) if args.out else out_dir / "stress.json").resolve()
     return run_swift_perf(
         suites="stress",
         scale=args.scale,
@@ -291,7 +291,7 @@ def ensure_release_app(no_build: bool) -> Path:
 
 def cmd_live(args: argparse.Namespace) -> int:
     out_dir = default_out_dir("live")
-    out_json = Path(args.out) if args.out else out_dir / "live.json"
+    out_json = (Path(args.out) if args.out else out_dir / "live.json").resolve()
     out_json.parent.mkdir(parents=True, exist_ok=True)
 
     if args.attach:
@@ -440,7 +440,7 @@ TEMPLATES = {
 
 
 def cmd_trace(args: argparse.Namespace) -> int:
-    out_dir = Path(args.out_dir) if args.out_dir else default_out_dir("trace")
+    out_dir = (Path(args.out_dir) if args.out_dir else default_out_dir("trace")).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
     requested = list(TEMPLATES.keys()) if args.template == "all" else [t.strip() for t in args.template.split(",")]
@@ -516,7 +516,7 @@ def cmd_trace(args: argparse.Namespace) -> int:
 
 def cmd_rust(args: argparse.Namespace) -> int:
     out_dir = default_out_dir("rust")
-    out_json = Path(args.out) if args.out else out_dir / "rust.json"
+    out_json = (Path(args.out) if args.out else out_dir / "rust.json").resolve()
     out_json.parent.mkdir(parents=True, exist_ok=True)
     crate_dir = REPO_ROOT / "windows" / "crates" / "ochi-core"
     if args.ssh:
@@ -569,7 +569,7 @@ def cmd_compare(args: argparse.Namespace) -> int:
 
 
 def cmd_ab(args: argparse.Namespace) -> int:
-    out_dir = Path(args.out_dir) if args.out_dir else default_out_dir("ab")
+    out_dir = (Path(args.out_dir) if args.out_dir else default_out_dir("ab")).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     results: list[Path] = []
 
@@ -654,7 +654,7 @@ def cmd_ab(args: argparse.Namespace) -> int:
 # MARK: - all
 
 def cmd_all(args: argparse.Namespace) -> int:
-    out_dir = Path(args.out_dir) if args.out_dir else default_out_dir("full")
+    out_dir = (Path(args.out_dir) if args.out_dir else default_out_dir("full")).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     cmd_doctor(args)
 
