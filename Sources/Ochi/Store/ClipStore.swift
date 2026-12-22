@@ -69,31 +69,33 @@ actor ClipStore {
         hash: String? = nil,
         now: Date = Date()
     ) async throws -> Capture {
-        let hash = hash ?? payload.contentHash
-        let expired = try await sweepExpiredSecrets(now: now)
-        var descriptor = FetchDescriptor<ClipItem>(
-            predicate: #Predicate { $0.contentHash == hash }
-        )
-        // `contentHash` is unique, but without the limit SwiftData still plans for an unbounded result set.
-        descriptor.fetchLimit = 1
+        try await PerfProbe.shared.measureAsync("store.capture") {
+            let hash = hash ?? payload.contentHash
+            let expired = try await sweepExpiredSecrets(now: now)
+            var descriptor = FetchDescriptor<ClipItem>(
+                predicate: #Predicate { $0.contentHash == hash }
+            )
+            // `contentHash` is unique, but without the limit SwiftData still plans for an unbounded result set.
+            descriptor.fetchLimit = 1
 
-        if let existing = try modelContext.fetch(descriptor).first {
-            existing.lastCopiedAt = now
-            // A recording copied by hand before its thumbnail was ready landed here without one.
-            if existing.blobFilename == nil { existing.blobFilename = blobFilename }
+            if let existing = try modelContext.fetch(descriptor).first {
+                existing.lastCopiedAt = now
+                // A recording copied by hand before its thumbnail was ready landed here without one.
+                if existing.blobFilename == nil { existing.blobFilename = blobFilename }
+                try modelContext.save()
+                return Capture(id: existing.identifier, isNew: false, pruned: expired)
+            }
+
+            let item = makeItem(payload, identifier: UUID(), hash: hash, source: source, now: now)
+            item.blobFilename = blobFilename
+            modelContext.insert(item)
             try modelContext.save()
-            return Capture(id: existing.identifier, isNew: false, pruned: expired)
+            return Capture(
+                id: item.identifier,
+                isNew: true,
+                pruned: (payload.kind == .image ? try pruneImages() : []).union(expired)
+            )
         }
-
-        let item = makeItem(payload, identifier: UUID(), hash: hash, source: source, now: now)
-        item.blobFilename = blobFilename
-        modelContext.insert(item)
-        try modelContext.save()
-        return Capture(
-            id: item.identifier,
-            isNew: true,
-            pruned: (payload.kind == .image ? try pruneImages() : []).union(expired)
-        )
     }
 
     func exists(hash: String) throws -> Bool {
@@ -502,12 +504,13 @@ actor ClipStore {
     /// Favorites are excluded from the total too: they do not use up the budget, so counting them would evict rolling images.
     @discardableResult
     private func pruneImages() throws -> Set<UUID> {
-        PerfProbe.shared.count("store.prune")
-        let doomed = Array(Retention.idsToPrune(try imageRows(), budget: imageBudget))
-        guard !doomed.isEmpty else { return [] }
-        try modelContext.delete(model: ClipItem.self, where: #Predicate { doomed.contains($0.identifier) })
-        try modelContext.save()
-        return Set(doomed)
+        try PerfProbe.shared.measure("store.prune") {
+            let doomed = Array(Retention.idsToPrune(try imageRows(), budget: imageBudget))
+            guard !doomed.isEmpty else { return [] }
+            try modelContext.delete(model: ClipItem.self, where: #Predicate { doomed.contains($0.identifier) })
+            try modelContext.save()
+            return Set(doomed)
+        }
     }
 
     private func makeItem(

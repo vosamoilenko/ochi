@@ -35,6 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         PerfProbe.shared.installSignalHandler()
 
         PerfProbe.shared.begin("launch.toFirstShelf")
+        PerfProbe.shared.begin("launch.didFinishLaunching")
 
         studio = makeStudio()
         inputOverlay = InputOverlayController()
@@ -91,6 +92,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         settings.showWelcomeIfNeeded()
         if DebugOptions.openSettings { settings.showSettings() }
+        PerfProbe.shared.end("launch.didFinishLaunching")
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -416,12 +418,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private static func answer(_ request: WireRequest, model: AppModel?) async -> WireResponse {
-        guard let model else {
-            return .error(WireError(code: .refused, message: "the shelf is not available"))
+        await PerfProbe.shared.measureAsync("ipc.request") {
+            guard let model else {
+                return .error(WireError(code: .refused, message: "the shelf is not available"))
+            }
+            var hits: [SearchIndex.Hit] = []
+            if case .search(let query, _) = request { hits = await model.meaning?.hits(for: query) ?? [] }
+            return NClipCommands.answer(request, model: model, hits: hits)
         }
-        var hits: [SearchIndex.Hit] = []
-        if case .search(let query, _) = request { hits = await model.meaning?.hits(for: query) ?? [] }
-        return NClipCommands.answer(request, model: model, hits: hits)
     }
 
     private func drain(for key: String) -> RefinementDrain? {

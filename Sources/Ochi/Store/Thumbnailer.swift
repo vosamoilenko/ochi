@@ -7,16 +7,18 @@ import UniformTypeIdentifiers
 /// `CGImageSourceCreateThumbnailAtIndex` decodes straight to the target size; `NSImage(data:)` would allocate the full bitmap first.
 enum Thumbnailer {
     static func png(from data: Data, maxPixel: Int) -> Data? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            // Without this an image with EXIF orientation comes back rotated.
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxPixel
-        ]
-        guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
-        else { return nil }
-        return pngData(from: thumbnail)
+        PerfProbe.shared.measure("thumbnail.generate") {
+            guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                // Without this an image with EXIF orientation comes back rotated.
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixel
+            ]
+            guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+            else { return nil }
+            return pngData(from: thumbnail)
+        }
     }
 
     /// A moment in, not the first frame: a recording often opens on the picker still fading out.
