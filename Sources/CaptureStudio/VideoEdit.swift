@@ -287,7 +287,7 @@ struct VideoEdit: View {
                 }
                 do {
                     let file = try Output.publish(output, to: target, tag: size.id)
-                    app.ready(RecentFile(url: file, description: Shrink.formatBytes(Shrink.fileSize(file))))
+                    app.deliverCapture(file, description: Shrink.formatBytes(Shrink.fileSize(file)))
                     notice = "Saved \(file.lastPathComponent)"
                 } catch {
                     app.recover(output)

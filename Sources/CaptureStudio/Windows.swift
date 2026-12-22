@@ -109,50 +109,9 @@ extension CaptureStudio {
 
     func ready(_ item: RecentFile, screen: NSScreen? = nil, preview: Bool = true) {
         library.remember(item)
-        guard preview, let screen = screen ?? activeScreen, !recorder.isRecording else { return }
-        let p = panel(Corner(app: self, item: item), size: .init(width: 242, height: 152))
-        let key = CaptureKey.corner(Region(screen: screen, rect: .zero).displayID)
-        let location = defaults.string(forKey: key) ?? "Bottom left"
-        let frame = screen.visibleFrame
-        let x = location.contains("right") ? frame.maxX - 262 : frame.minX + 20
-        let y = location.contains("Top") ? frame.maxY - 172 : frame.minY + 20
-        let direction: CGFloat = location.contains("Top") ? -1 : 1
-        let stack = tiles.filter { $0.1.screen == screen }
-        for (index, tile) in stack.enumerated() {
-            if index >= min(2, Int(frame.height / 164) - 1) {
-                dismiss(tile.0)
-                continue
-            }
-            tile.1.setFrameOrigin(.init(x: x, y: y + direction * 164 * CGFloat(index + 1)))
-        }
-        tiles.insert((item.id, p), at: 0)
-        p.setFrameOrigin(.init(x: x, y: y))
-        p.alphaValue = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 1 : 0
-        p.orderFrontRegardless()
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.16
-            p.animator().alphaValue = 1
-        }
-        hold(item.id, false)
     }
 
-    func hold(_ id: UUID, _ holding: Bool) {
-        timers.removeValue(forKey: id)?.cancel()
-        let timeout = defaults.object(forKey: CaptureKey.timeout) as? Int ?? 8
-        guard !holding, timeout > 0 else { return }
-        timers[id] = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(timeout)) } catch { return }
-            self?.dismiss(id)
-        }
-    }
-
-    func dismiss(_ id: UUID) {
-        timers.removeValue(forKey: id)?.cancel()
-        tiles.first { $0.0 == id }?.1.orderOut(nil)
-        tiles.removeAll { $0.0 == id }
-    }
-
-    func pin(_ url: URL) {
+    public func pin(_ url: URL) {
         guard let image = NSImage(contentsOf: url) else {
             toast("Image unavailable")
             return
@@ -169,8 +128,8 @@ extension CaptureStudio {
         for pin in pins { if hide { pin.orderOut(nil) } else { pin.orderFrontRegardless() } }
     }
 
-    func share(_ url: URL) {
-        guard let view = anchor() else { return }
+    public func share(_ url: URL, from anchorView: NSView? = nil) {
+        guard let view = anchorView ?? anchor() else { return }
         sharing = NSSharingServicePicker(items: [url])
         sharing?.show(relativeTo: view.bounds, of: view, preferredEdge: .minY)
     }
@@ -221,6 +180,10 @@ extension CaptureStudio {
         }
     }
 
+    public func saveAs(_ url: URL) {
+        saveAs(RecentFile(url: url, description: Shrink.formatBytes(Shrink.fileSize(url))))
+    }
+
     func saveAs(_ item: RecentFile) {
         let save = NSSavePanel()
         save.nameFieldStringValue = item.url.lastPathComponent
@@ -230,7 +193,7 @@ extension CaptureStudio {
         do {
             let dst = try Output.publish(item.url, to: url, tag: "saved", copy: !item.recovery)
             if item.recovery { library.entries.removeAll { $0.id == item.id } }
-            ready(RecentFile(url: dst, description: Shrink.formatBytes(Shrink.fileSize(dst))))
+            deliverCapture(dst, description: Shrink.formatBytes(Shrink.fileSize(dst)))
         } catch { toast(error.localizedDescription) }
     }
 
@@ -287,7 +250,7 @@ extension CaptureStudio {
                                 "Edited • " + item.url.deletingPathExtension().lastPathComponent + ".png"))
                     try data.write(to: url, options: .withoutOverwriting)
                     Shrink.markProcessed(url, tag: "edited")
-                    self.ready(RecentFile(url: url, description: Shrink.formatBytes(Int64(data.count))))
+                    self.deliverCapture(url, description: Shrink.formatBytes(Int64(data.count)))
                     self.windows[title]?.close()
                 }
                 return "Done"

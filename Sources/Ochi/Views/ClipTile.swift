@@ -21,6 +21,9 @@ struct ClipTile: View, Equatable {
     @State private var isPointingAtFormatLabel = false
     @State private var isPointingAtSecretBand = false
     @State private var isPointingAtBitwardenChip = false
+    @State private var isPointingAtMoreButton = false
+    @State private var isTileHovered = false
+    @State private var isMoreMenuOpen = false
 
     private var isSelected: Bool { model.gatheredIDs.contains(clip.id) }
 
@@ -50,8 +53,10 @@ struct ClipTile: View, Equatable {
         .scaleEffect(isHolding ? 0.97 : 1)
         .animation(Motion.hoverOverlay, value: isHolding)
         .gesture(press)
+        .overlay(alignment: .topTrailing) { moreButtonOverlay }
         .help(helpText)
         .onHover { hovering in
+            isTileHovered = hovering
             model.send(.hover(hovering ? clip.id : nil))
         }
         .onDisappear(perform: endGesture)
@@ -123,6 +128,9 @@ struct ClipTile: View, Equatable {
                         model.extendSelection(to: clip)
                     } else if modifiers.contains(.command) {
                         model.toggleSelection(of: clip)
+                    } else if isPointingAtMoreButton {
+                        // Guard in case a click reaches the tile gesture while over the `⋯` control.
+                        break
                     } else if isPointingAtBitwardenChip {
                         // A `Button` on the card face does not reliably win against `minimumDistance: 0`; one that lost would paste the key.
                         model.sendToBitwarden(clip)
@@ -273,6 +281,18 @@ struct ClipTile: View, Equatable {
         .frame(width: cardWidth, alignment: .leading)
     }
 
+    private var moreButtonOverlay: some View {
+        MoreButtonOverlay(
+            clip: clip,
+            shelf: shelf,
+            model: model,
+            pull: pull,
+            isVisible: isTileHovered || isPointingAtMoreButton || isMoreMenuOpen,
+            onHoverChange: { isPointingAtMoreButton = $0 },
+            onMenuOpenChange: { isMoreMenuOpen = $0 }
+        )
+    }
+
     @ViewBuilder
     private var actionOverlay: some View {
         if hasBadge {
@@ -370,6 +390,34 @@ struct ClipTile: View, Equatable {
     private var helpText: String { type.helpText(clip, context) }
 
     private var accessibilityLabel: String { type.accessibilityLabel(clip, context) }
+}
+
+private struct MoreButtonOverlay: View {
+    let clip: Clip
+    let shelf: ShelfSettings
+    let model: AppModel
+    let pull: CGFloat
+    let isVisible: Bool
+    let onHoverChange: (Bool) -> Void
+    let onMenuOpenChange: (Bool) -> Void
+
+    private var isLit: Bool { model.cursorClipID == clip.id }
+
+    var body: some View {
+        if isVisible {
+            ClipMoreButton(
+                clip: clip,
+                model: model,
+                onHoverChange: onHoverChange,
+                onMenuOpenChange: onMenuOpenChange
+            )
+            .frame(width: Token.Metric.overlayChipSize, height: Token.Metric.overlayChipSize)
+            .padding(shelf.frameInset + Token.Metric.base)
+            .offset(y: (isLit ? -2 : 0) + pull)
+            .animation(Motion.hoverOverlay, value: isLit)
+            .transition(.opacity)
+        }
+    }
 }
 
 private struct LitChrome<Content: View>: View {

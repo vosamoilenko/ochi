@@ -26,15 +26,19 @@ import SwiftUI
 final class EyesWindowController {
     let model: EyesModel
 
-    private var panel: NSPanel?
-    private var geometry: NotchGeometry?
-    /// The screen `geometry` was measured on. Framing against any other screen would place one
-    /// display's cutout on another display's frame.
-    private var screen: NSScreen?
+    private struct ScreenEntry {
+        let displayID: CGDirectDisplayID
+        let geometry: NotchGeometry
+        let screen: NSScreen
+    }
+
+    private var entries: [ScreenEntry] = []
+    private var panels: [CGDirectDisplayID: NSPanel] = [:]
     private var settings: EyesSettings
-    /// NotchClipboard's panel is expanded and owns the cutout.
+    /// NotchClipboard's panel is expanded and owns the cutout on `yieldingPanelDisplayID` (or all screens if `nil`).
     private var yieldsToPanel = false
-    /// NotchClipboard's recording pill or strip is up and owns the cutout.
+    private var yieldingPanelDisplayID: CGDirectDisplayID?
+    /// NotchClipboard's recording pill, level strip, or video HUD is up and owns the cutout.
     private var yieldsToPill = false
 
     init(settings: EyesSettings = EyesSettings(), model: EyesModel? = nil) {
@@ -43,7 +47,32 @@ final class EyesWindowController {
     }
 
     var isVisible: Bool {
-        settings.isEnabled && !yieldsToPanel && !yieldsToPill && geometry != nil && screen != nil
+        entries.contains { isVisible(on: $0.displayID) }
+    }
+
+    func isVisible(on displayID: CGDirectDisplayID) -> Bool {
+        guard entries.contains(where: { $0.displayID == displayID }) else { return false }
+        return Self.shouldShow(
+            enabled: settings.isEnabled,
+            yieldsToPill: yieldsToPill,
+            yieldsToPanel: yieldsToPanel,
+            yieldingPanelDisplayID: yieldingPanelDisplayID,
+            on: displayID
+        )
+    }
+
+    static func shouldShow(
+        enabled: Bool,
+        yieldsToPill: Bool,
+        yieldsToPanel: Bool,
+        yieldingPanelDisplayID: CGDirectDisplayID?,
+        on displayID: CGDirectDisplayID
+    ) -> Bool {
+        guard enabled, !yieldsToPill else { return false }
+        if yieldsToPanel, yieldingPanelDisplayID == nil || yieldingPanelDisplayID == displayID {
+            return false
+        }
+        return true
     }
 
     // MARK: Entry points
@@ -57,22 +86,33 @@ final class EyesWindowController {
     }
 
     /// NotchClipboard's panel expanded or collapsed.
-    func panelExpanded(_ expanded: Bool) {
+    func panelExpanded(_ expanded: Bool, on displayID: CGDirectDisplayID? = nil) {
         yieldsToPanel = expanded
+        yieldingPanelDisplayID = expanded ? displayID : nil
         apply()
     }
 
-    /// NotchClipboard's recording pill or level strip came up or went away.
+    /// NotchClipboard's recording pill, level strip, or video HUD came up or went away.
     func pillVisible(_ visible: Bool) {
         yieldsToPill = visible
         apply()
     }
 
-    /// The screen changed, or the pointer moved displays. `nil` geometry means there is no screen to be flush with, so the face goes away.
-    func reframe(for geometry: NotchGeometry?, screen: NSScreen?) {
-        self.geometry = geometry
-        self.screen = geometry == nil ? nil : screen
+    /// Rebuilds the eye bands across every connected display so they stay put instead of jumping.
+    func reframe(for screens: [(geometry: NotchGeometry, screen: NSScreen)]) {
+        entries = screens.map {
+            ScreenEntry(displayID: $0.screen.eyesDisplayID, geometry: $0.geometry, screen: $0.screen)
+        }
         apply()
+    }
+
+    /// Convenience single-screen entry point. `nil` geometry tears down all eye bands.
+    func reframe(for geometry: NotchGeometry?, screen: NSScreen?) {
+        if let geometry, let screen {
+            reframe(for: [(geometry: geometry, screen: screen)])
+        } else {
+            reframe(for: [])
+        }
     }
 
     /// One step above the menu bar it stands in for. NotchClipboard keeps its audio strip at
@@ -86,21 +126,10 @@ final class EyesWindowController {
     /// seam. Clamped to the screen because a wide wing on a narrow external display would
     /// otherwise put black past the bezel.
     func bandFrame(_ geometry: NotchGeometry, screen: NSScreen) -> CGRect {
-        // Rounded to whole points. The wing width is a slider, so it arrives with a long
-        // fraction on it, and a band that is 285.82pt wide is a band whose rounded outer corner
-        // is rasterised off the pixel grid — the same class of artefact as the join inside
-        // `EyeBand`. The user cannot see a third of a point of wing; they can see the edge of it.
         let side = settings.wingSide
         let wing = (CGFloat(settings.wingWidth) * side.wingCount).rounded()
         let width = min((geometry.notchBandWidth + wing).rounded(), screen.frame.width)
         let height = geometry.faceBandHeight
-        // Anchored to whichever cutout edge the band grows out of, rather than centred on it:
-        // with one wing the band is the cutout plus that wing, so centring it would hang half
-        // the wing's width of black off the empty side. Only `both` is symmetric about the
-        // cutout, and only because both its wings are there.
-        // A synthesized notch has a width but no position, so the cutout's left edge is
-        // measured where there is one and centred where there is not — the same fallback
-        // `notchBandWidth` makes for the width itself.
         let cutout = geometry.notchBandWidth
         let cutoutMinX = geometry.notchRect.width > 0
             ? geometry.notchRect.minX
@@ -111,8 +140,6 @@ final class EyesWindowController {
         case .left: x = cutoutMinX + cutout - width
         case .both: x = cutoutMinX + cutout / 2 - width / 2
         }
-        // Clamped so a wide wing on a narrow external display cannot push the eyes past either
-        // bezel — the left one matters now that a wing can grow that way.
         let clamped = min(
             max(x, screen.frame.minX),
             max(screen.frame.minX, screen.frame.maxX - width)
@@ -128,58 +155,66 @@ final class EyesWindowController {
     // MARK: Window
 
     private func apply() {
-        if isVisible {
-            show()
+        let liveIDs = Set(entries.map(\.displayID))
+        for (id, panel) in panels where !liveIDs.contains(id) {
+            panel.orderOut(nil)
+            panels.removeValue(forKey: id)
+        }
+
+        var clockHost: NSView?
+        for entry in entries {
+            if isVisible(on: entry.displayID) {
+                let panel = show(entry)
+                if clockHost == nil { clockHost = panel.contentView }
+            } else {
+                panels[entry.displayID]?.orderOut(nil)
+            }
+        }
+
+        if let clockHost {
+            model.clock.attach(to: clockHost)
+            model.clock.start()
         } else {
-            hide()
+            model.clock.attach(to: nil)
+            model.clock.stop()
         }
     }
 
-    private func hide() {
-        panel?.orderOut(nil)
-        model.clock.stop()
-    }
-
-    private func show() {
-        guard let geometry, let screen else { return }
-        let frame = bandFrame(geometry, screen: screen)
-        if let panel {
-            panel.setFrame(frame, display: true)
-            refreshRootView(geometry)
+    private func show(_ entry: ScreenEntry) -> NSPanel {
+        let frame = bandFrame(entry.geometry, screen: entry.screen)
+        let panel: NSPanel
+        if let existing = panels[entry.displayID] {
+            existing.setFrame(frame, display: true)
+            (existing.contentView as? NSHostingView<EyesView>)?.rootView = rootView(for: entry.geometry)
+            panel = existing
         } else {
-            let panel = NSPanel(
+            let created = NSPanel(
                 contentRect: frame,
                 styleMask: [.borderless, .nonactivatingPanel],
                 backing: .buffered,
                 defer: false
             )
-            panel.isFloatingPanel = true
-            panel.level = Self.windowLevel
-            panel.collectionBehavior = [
+            created.isFloatingPanel = true
+            created.level = Self.windowLevel
+            created.collectionBehavior = [
                 .canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle
             ]
-            panel.backgroundColor = .clear
-            panel.isOpaque = false
-            panel.hasShadow = false
-            panel.hidesOnDeactivate = false
-            panel.becomesKeyOnlyIfNeeded = true
-            panel.isMovable = false
+            created.backgroundColor = .clear
+            created.isOpaque = false
+            created.hasShadow = false
+            created.hidesOnDeactivate = false
+            created.becomesKeyOnlyIfNeeded = true
+            created.isMovable = false
             // The face is not a control. Every click goes to whatever is behind it.
-            panel.ignoresMouseEvents = true
-            let hosting = NSHostingView(rootView: rootView(for: geometry))
+            created.ignoresMouseEvents = true
+            let hosting = NSHostingView(rootView: rootView(for: entry.geometry))
             hosting.frame = CGRect(origin: .zero, size: frame.size)
-            panel.contentView = hosting
-            self.panel = panel
-            // The display link belongs to a view, so the clock only gets a real one once there
-            // is a window to draw in.
-            model.clock.attach(to: hosting)
+            created.contentView = hosting
+            panels[entry.displayID] = created
+            panel = created
         }
-        panel?.orderFrontRegardless()
-        model.clock.start()
-    }
-
-    private func refreshRootView(_ geometry: NotchGeometry) {
-        (panel?.contentView as? NSHostingView<EyesView>)?.rootView = rootView(for: geometry)
+        panel.orderFrontRegardless()
+        return panel
     }
 
     private func rootView(for geometry: NotchGeometry) -> EyesView {
@@ -189,5 +224,11 @@ final class EyesWindowController {
             cutoutWidth: geometry.notchBandWidth,
             metrics: geometry.metrics
         )
+    }
+}
+
+extension NSScreen {
+    var eyesDisplayID: CGDirectDisplayID {
+        (deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
     }
 }
