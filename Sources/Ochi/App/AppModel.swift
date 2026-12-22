@@ -27,6 +27,8 @@ final class AppModel {
 
     private(set) var lastInput: PanelState.InputSource = .pointer
 
+    private(set) var activeFilter: ClipFilter = .recent
+
     private(set) var bottomPane: PanelState.BottomPane?
 
     // MARK: The open edit
@@ -52,6 +54,7 @@ final class AppModel {
         }
         if cursorClipID != state.cursorClipID { cursorClipID = state.cursorClipID }
         if lastInput != state.lastInput { lastInput = state.lastInput }
+        if activeFilter != state.filter { activeFilter = state.filter }
         if gatheredIDs != state.selection { gatheredIDs = state.selection }
         if bottomPane != state.bottomPane { bottomPane = state.bottomPane }
     }

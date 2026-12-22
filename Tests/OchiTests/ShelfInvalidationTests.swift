@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 
@@ -94,5 +95,49 @@ struct ShelfInvalidationTests {
 
         #expect(ClipTile(clip: clip!, shelf: shelf, model: model)
             != ClipTile(clip: edited, shelf: shelf, model: model))
+    }
+
+    @Test func activeFilterMirrorTracksFilterWithoutHoverChurn() {
+        let model = AppModel(clips: clips())
+        #expect(model.activeFilter == .recent)
+        model.send(.hotkey)
+        model.send(.hover(model.visibleClips.first?.id))
+        #expect(model.activeFilter == .recent)
+
+        model.send(.select(.favorites))
+        #expect(model.activeFilter == .favorites)
+    }
+
+    @Test func thumbnailCacheEvictsLeastRecentlyUsedPastLimit() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "ochi-thumb-lru-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let blobs = try BlobStore(root: dir)
+        let cache = ThumbnailCache(blobs: blobs, maxEntries: 3, maxBytes: 100 * 1_048_576)
+
+        // 1x1 valid PNG
+        let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 8, pixelsHigh: 4, bitsPerSample: 8,
+            samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 32, bitsPerPixel: 32
+        )!
+        let png = rep.representation(using: .png, properties: [:])!
+
+        var names: [String] = []
+        for _ in 0..<5 {
+            names.append(try await blobs.store(imageData: png, type: "public.png"))
+        }
+
+        for name in names {
+            _ = await cache.load(name)
+        }
+        #expect(cache.cachedCount == 3)
+        #expect(cache.cached(names[0]) == nil)
+        #expect(cache.cached(names[1]) == nil)
+        #expect(cache.cached(names[4]) != nil)
+        // Aspect ratio survives eviction so card layout never jumps.
+        #expect(cache.aspect(names[0]) == 2.0)
     }
 }

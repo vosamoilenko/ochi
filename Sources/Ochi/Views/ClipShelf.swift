@@ -49,17 +49,20 @@ struct ClipShelf: View {
     @State private var wheelTargetX: CGFloat?
 
     private var visiblePendingRecordings: [AppModel.PendingRecording] {
-        guard model.state.searchQuery.isEmpty,
-              model.state.filter == .recent || model.state.filter == .files
+        // Short-circuit before touching `model.state` so ordinary hover churn does not subscribe `ClipShelf.body` to `state`.
+        let pending = model.pendingRecordings
+        guard !pending.isEmpty,
+              model.activeFilter == .recent || model.activeFilter == .files,
+              model.state.searchQuery.isEmpty
         else { return [] }
-        return model.pendingRecordings
+        return pending
     }
 
     var body: some View {
         PerfProbe.shared.measure("ClipShelf.body") {
             Group {
                 if model.visibleClips.isEmpty && visiblePendingRecordings.isEmpty {
-                    EmptyShelf(filter: model.state.filter)
+                    EmptyShelf(filter: model.activeFilter)
                 } else {
                     let _ = PerfProbe.shared.end("launch.toFirstShelf")
                     row
@@ -94,17 +97,16 @@ struct ClipShelf: View {
                     wheelTargetX = nil
                 }
             }
-            .onChange(of: model.state.filter) { _, _ in
-                wheelTargetX = nil
-            }
-            .onChange(of: model.cursorClipID) { _, _ in
-                if model.lastInput == .keyboard {
-                    wheelTargetX = nil
-                }
-            }
-            // In a leaf: `onChange(of:)` evaluates its value during body construction, so reading `state` here
-            // makes every hover write rebuild this closure and every realized tile.
-            .background(ScrollFollow(proxy: proxy, model: model, order: model.visibleClips))
+            // In a leaf: `onChange(of:)` evaluates its value during body construction, so reading `state`
+            // or `cursorClipID` here would make every hover write rebuild this closure and every realized tile.
+            .background(
+                ScrollFollow(
+                    proxy: proxy,
+                    model: model,
+                    order: model.visibleClips,
+                    onResetWheel: { wheelTargetX = nil }
+                )
+            )
             .background(
                 ShelfWheelBridge { sample in
                     handleWheelSample(sample)
@@ -148,11 +150,17 @@ struct ClipShelf: View {
         let proxy: ScrollViewProxy
         let model: AppModel
         let order: [Clip]
+        let onResetWheel: () -> Void
 
         var body: some View {
             Color.clear
+                .onChange(of: model.activeFilter) { _, _ in
+                    onResetWheel()
+                }
                 .onChange(of: model.cursorClipID) { previous, id in
-                    guard let id, model.lastInput == .keyboard else { return }
+                    guard model.lastInput == .keyboard else { return }
+                    onResetWheel()
+                    guard let id else { return }
                     // No anchor: `.center` re-centres the row on every arrow press and restarts the animation at key-repeat rate;
                     // anchorless `scrollTo` scrolls the minimum distance and does nothing while the card is visible.
                     guard isNeighbour(of: previous, id) else {
@@ -174,18 +182,24 @@ struct ClipShelf: View {
     }
 
     private var cards: some View {
-        LazyHStack(spacing: shelf.cardGap) {
+        let visible = model.visibleClips
+        // Stagger delay only applies to the leading cards; avoid copying the whole history via `Array(enumerated())`.
+        let headIndex = Dictionary(
+            uniqueKeysWithValues: visible.prefix(8).enumerated().map { ($0.element.id, $0.offset) }
+        )
+        return LazyHStack(spacing: shelf.cardGap) {
             ForEach(visiblePendingRecordings) { pending in
                 PendingRecordingTile(pending: pending, shelf: shelf)
                     .id(pending.id)
                     .transition(.opacity.combined(with: .scale(scale: 0.96)))
             }
-            ForEach(Array(model.visibleClips.enumerated()), id: \.element.id) { index, clip in
+            ForEach(visible) { clip in
+                let delay = headIndex[clip.id].map { Motion.tileDelay(index: $0) } ?? 0
                 tile(clip)
                     .id(clip.id)
                     .transition(
                         .opacity.combined(with: .offset(y: 6))
-                        .animation(Motion.contentFade.delay(Motion.tileDelay(index: index)))
+                        .animation(Motion.contentFade.delay(delay))
                     )
             }
         }
