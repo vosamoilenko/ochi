@@ -1,4 +1,5 @@
 import Foundation
+import os
 import SwiftUI
 import Testing
 @testable import Ochi
@@ -199,32 +200,35 @@ struct EyesIPCModelPerfSuite {
             PerfMeasure.blackHole(try client.receive())
         }
 
-        // Concurrent 16-client socket flood (tests NClipServer thread-per-connection & MainActor contention)
+        // Concurrent 16-client socket flood using real OS threads (not Swift cooperative pool, which blocking `read()` would starve).
         let sockPath = sockURL.path
-        _ = try await PerfMeasure.async(
+        _ = PerfMeasure.sync(
             id: "ipc.socket.concurrent_16x10",
             suite: "ipc",
             warmup: 1,
             iterations: PerfConfig.scale.scaled(8, min: 3),
             meta: ["clients": "16", "reqsPerClient": "10"]
         ) {
-            try await withThrowingTaskGroup(of: Int.self) { group in
-                for _ in 0..<16 {
-                    group.addTask {
-                        let c = try Client(path: sockPath)
-                        var ok = 0
-                        for _ in 0..<10 {
-                            try c.send(.list(limit: 20))
-                            _ = try c.receive()
+            let group = DispatchGroup()
+            let completed = OSAllocatedUnfairLock(initialState: 0)
+            for _ in 0..<16 {
+                group.enter()
+                let thread = Thread {
+                    defer { group.leave() }
+                    guard let c = try? Client(path: sockPath) else { return }
+                    var ok = 0
+                    for _ in 0..<10 {
+                        if (try? c.send(.list(limit: 20))) != nil, (try? c.receive()) != nil {
                             ok += 1
                         }
-                        return ok
                     }
+                    let done = ok
+                    completed.withLock { $0 += done }
                 }
-                var total = 0
-                for try await n in group { total += n }
-                PerfMeasure.blackHole(total)
+                thread.start()
             }
+            group.wait()
+            PerfMeasure.blackHole(completed.withLock { $0 })
         }
 
         // 4) MCP JSON-RPC dispatch + redaction
