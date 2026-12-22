@@ -56,20 +56,21 @@ struct DerivedReadingsTests {
         #expect(derived.reveals.isRevealed(kept.id))
     }
 
-    @Test func wipingLeavesNothingBehind() async throws {
+    @Test func wipingClearsDerivedStateAndKeepsVaultSecrets() async throws {
         let vault = StubSecretVault()
+        let plain = clip("hello", vaulted: false)
         let secret = clip("•••• 4f2a", vaulted: true)
         let ref = try await vault.store("sk-ant-0000-4f2a", for: secret.id)
         let derived = readings(vault: vault)
         derived.reveals.lifetime = .seconds(600)
         derived.reveals.adopt(references: [secret.id: ref])
-        let model = AppModel(clips: [secret], derived: derived)
+        let model = AppModel(clips: [plain, secret], derived: derived)
         await derived.reveals.reveal(clip: secret)
         #expect(derived.reveals.isRevealed(secret.id))
 
         await model.wipeAllData()
 
-        #expect(model.clips.isEmpty)
+        #expect(model.clips.map(\.id) == [secret.id])
         #expect(isEmpty(derived))
     }
 }
