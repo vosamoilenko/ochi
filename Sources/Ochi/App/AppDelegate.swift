@@ -227,11 +227,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func applyRetentionPreferences() {
         guard let store else { return }
-        let retention = preferences.retentionPerKind
+        let imageBudget = Retention.bytes(gigabytes: preferences.imageStorageGB)
         let vaultExpiry = preferences.vaultExpiryHours
         Task {
-            do { try await store.setRetentionLimit(retention) }
-            catch { NSLog("AppDelegate: could not apply retention limit — \(error)") }
+            do {
+                if try await !store.setImageBudget(imageBudget).isEmpty {
+                    await self.model?.refresh()
+                    self.model?.collectBlobGarbage()
+                }
+            } catch {
+                NSLog("AppDelegate: could not apply the image budget — \(error)")
+            }
             do {
                 let swept = try await store.setVaultExpiryHours(vaultExpiry)
                 if !swept.isEmpty { await self.model?.refresh() }
@@ -273,7 +279,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             _ = preferences.transcribeInputDeviceUID
         }, apply: { $0.applyTranscriptionPreferences() })
         observe({ [preferences] in
-            _ = preferences.retentionPerKind
+            _ = preferences.imageStorageGB
             _ = preferences.vaultExpiryHours
         }, apply: { $0.applyRetentionPreferences() })
         observe({ [preferences] in
@@ -432,6 +438,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             ),
             openSettings: { [weak self] in self?.settings?.showSettings(tab: .general) },
             anchor: { [weak self] in self?.statusItem?.button },
+            onRecording: { [weak self] url in
+                Task { await self?.model?.addRecording(url) }
+            },
             onStatus: { [weak self] recording, detail in
                 guard let self else { return }
                 self.captureStatus = (recording, detail)

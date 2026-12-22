@@ -23,6 +23,13 @@ actor BlobStore {
         return name
     }
 
+    /// For a clip whose original lives outside the store: only `thumbs/` gets a file.
+    func store(thumbnail png: Data) throws -> String {
+        let name = "\(UUID().uuidString).png"
+        try png.write(to: thumbnailURL(name), options: .atomic)
+        return name
+    }
+
     func blobData(_ name: String) -> Data? {
         try? Data(contentsOf: blobURL(name))
     }

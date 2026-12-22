@@ -1323,6 +1323,28 @@ final class AppModel {
         Task { apply(await paste.copyTranscript(text)) }
     }
 
+    // MARK: Recordings
+
+    /// The shelf keeps a still and the path; the movie itself stays where it was saved.
+    func addRecording(_ url: URL) async {
+        guard let store else { return }
+        do {
+            let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            var still: String?
+            if let blobs, let png = await Thumbnailer.png(fromVideo: url, maxPixel: BlobStore.thumbnailMaxPixel) {
+                still = try await blobs.store(thumbnail: png)
+            }
+            _ = try await store.capture(
+                .file(names: [url.lastPathComponent], urls: [url], byteSize: Int64(size)),
+                source: Bundle.main.bundleIdentifier ?? "com.ochi.app",
+                blobFilename: still
+            )
+            await refresh()
+        } catch {
+            NSLog("AppModel: could not add a recording to the shelf — \(error)")
+        }
+    }
+
     private func persist(_ work: @escaping @Sendable (ClipStore) async throws -> Void) {
         guard let store else { return }
         Task {

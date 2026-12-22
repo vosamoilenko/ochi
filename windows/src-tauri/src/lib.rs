@@ -244,7 +244,7 @@ fn save_settings(
     }
     {
         let mut store = state.store.lock().unwrap();
-        let _ = store.set_retention_per_kind(settings.retention_per_kind);
+        let _ = store.set_image_budget(settings.image_storage_gb * 1_000_000_000);
         let _ = store.set_vault_expiry_hours(settings.vault_expiry_hours);
     }
     state
@@ -593,7 +593,7 @@ pub fn run() {
             let mut store = ClipStore::open(&data_dir)
                 .or_else(|_| ClipStore::in_memory(&data_dir))
                 .expect("unable to open clip store");
-            let _ = store.set_retention_per_kind(settings.retention_per_kind);
+            let _ = store.set_image_budget(settings.image_storage_gb * 1_000_000_000);
             let _ = store.set_vault_expiry_hours(settings.vault_expiry_hours);
 
             let mut overlay_reducer = InputOverlayReducer::default();

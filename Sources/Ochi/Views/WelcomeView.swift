@@ -46,6 +46,8 @@ struct WelcomeView: View {
     let openAccessibility: () -> Void
     let dismiss: () -> Void
 
+    @Environment(\.appearsActive) private var appearsActive
+    @State private var isWindowVisible = true
     @State private var eyes = BloomEyesModel()
     @State private var step: WelcomeStep = .shelf
     @State private var copiedCardID: String?
@@ -59,9 +61,14 @@ struct WelcomeView: View {
 
     private static let sampleWords = "Hey, send me the new build when it finishes.".split(separator: " ").map(String.init)
 
+    /// The wake-up always plays through; after that the eyes only move in the window being used.
+    private var isPaused: Bool {
+        !isWindowVisible || (eyes.isAwake && !appearsActive)
+    }
+
     var body: some View {
         ZStack {
-            BloomEyesCanvas(model: eyes)
+            BloomEyesCanvas(model: eyes, isPaused: isPaused)
                 .ignoresSafeArea()
 
             // Subtle top-right replay button
@@ -161,6 +168,10 @@ struct WelcomeView: View {
                 )
             }
         )
+        .background(WindowVisibility { isWindowVisible = $0 })
+        .onChange(of: isPaused) { _, paused in
+            if paused { eyes.rest() }
+        }
         .onAppear { refreshPermissions() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             refreshPermissions()
@@ -401,7 +412,7 @@ struct WelcomeView: View {
     }
 
     private var voiceDemo: some View {
-        TimelineView(.animation) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: isPaused)) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
             let env = 0.35 + 0.65 * abs(sin(t * 1.7) * sin(t * 0.63 + 1))
 

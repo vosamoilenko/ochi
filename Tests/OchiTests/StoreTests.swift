@@ -15,48 +15,34 @@ extension ClipStore {
 }
 
 @Suite struct RetentionTests {
-    private func record(
-        _ kind: ClipKind,
-        secondsAgo: TimeInterval,
-        favorite: Bool = false
-    ) -> ClipRecord {
-        let stamp = Date(timeIntervalSince1970: 1_000_000 - secondsAgo)
-        return ClipRecord(
+    private func image(secondsAgo: TimeInterval, bytes: Int64 = 100, favorite: Bool = false) -> Retention.Row {
+        Retention.Row(
             id: UUID(),
-            contentHash: UUID().uuidString,
-            kind: kind,
-            createdAt: stamp,
-            lastCopiedAt: stamp,
             isFavorite: favorite,
-            sourceBundleID: "test",
-            byteSize: 0
+            lastCopiedAt: Date(timeIntervalSince1970: 1_000_000 - secondsAgo),
+            byteSize: bytes
         )
     }
 
-    @Test func keepsEverythingUnderTheLimit() {
-        let records = (0..<3).map { record(.text, secondsAgo: Double($0)) }
-        #expect(Retention.idsToPrune(records, limitPerKind: 5).isEmpty)
+    @Test func keepsEverythingWithinTheBudget() {
+        let rows = (0..<3).map { image(secondsAgo: Double($0)) }
+        #expect(Retention.idsToPrune(rows, budget: 300).isEmpty)
     }
 
-    @Test func prunesOldestBeyondTheLimit() {
-        let records = (0..<5).map { record(.text, secondsAgo: Double($0)) }
-        let doomed = Retention.idsToPrune(records, limitPerKind: 3)
-        #expect(doomed == Set(records.suffix(2).map(\.id)))
+    @Test func prunesOldestPastTheBudget() {
+        let rows = (0..<5).map { image(secondsAgo: Double($0)) }
+        #expect(Retention.idsToPrune(rows.shuffled(), budget: 300) == Set(rows.suffix(2).map(\.id)))
     }
 
-    @Test func kindsAreCountedSeparately() {
-        let texts = (0..<2).map { record(.text, secondsAgo: Double($0)) }
-        let images = (0..<5).map { record(.image, secondsAgo: Double($0)) }
-        let doomed = Retention.idsToPrune(texts + images, limitPerKind: 3)
-        #expect(doomed.isDisjoint(with: Set(texts.map(\.id))))
-        #expect(doomed.count == 2)
+    @Test func favoritesAreExemptAndUseNoBudget() {
+        let starred = (0..<4).map { image(secondsAgo: Double($0), favorite: true) }
+        let rolling = (0..<3).map { image(secondsAgo: Double($0) + 100) }
+        #expect(Retention.idsToPrune(starred + rolling, budget: 300).isEmpty)
     }
 
-    @Test func favoritesAreExemptAndConsumeNoSlot() {
-        let starred = (0..<4).map { record(.text, secondsAgo: Double($0), favorite: true) }
-        let rolling = (0..<3).map { record(.text, secondsAgo: Double($0) + 100) }
-        let doomed = Retention.idsToPrune(starred + rolling, limitPerKind: 3)
-        #expect(doomed.isEmpty)
+    @Test func theNewestImageSurvivesEvenOverBudget() {
+        let rows = [image(secondsAgo: 0, bytes: 900), image(secondsAgo: 1)]
+        #expect(Retention.idsToPrune(rows, budget: 300) == [rows[1].id])
     }
 }
 
@@ -200,52 +186,6 @@ extension ClipStore {
         #expect(erased.count == 1)
         #expect(try await vault.count() == 0)
         #expect(try await store.records().map(\.previewText) == ["plain"])
-    }
-
-    @Test func insertPrunesPastThePerKindLimit() async throws {
-        let store = try ClipStore.inMemory()
-        for index in 0...Retention.limitPerKind {
-            try await store.upsert(
-                .text("clip \(index)"),
-                source: "a",
-                now: Date(timeIntervalSince1970: Double(index))
-            )
-        }
-        let records = try await store.records()
-        #expect(records.count == Retention.limitPerKind)
-        #expect(records.contains { $0.previewText == "clip 0" } == false)
-    }
-
-    @Test func loweringTheRetentionLimitPrunesImmediately() async throws {
-        let store = try ClipStore.inMemory()
-        for index in 0..<20 {
-            try await store.upsert(
-                .text("clip \(index)"),
-                source: "a",
-                now: Date(timeIntervalSince1970: Double(index))
-            )
-        }
-
-        try await store.setRetentionLimit(10)
-        let records = try await store.records()
-        #expect(records.count == 10)
-        #expect(records.contains { $0.previewText == "clip 19" })
-        #expect(records.contains { $0.previewText == "clip 0" } == false)
-    }
-
-    @Test func aRetentionLimitOutsideTheBandIsClamped() async throws {
-        let store = try ClipStore.inMemory()
-        for index in 0..<15 {
-            try await store.upsert(
-                .text("clip \(index)"),
-                source: "a",
-                now: Date(timeIntervalSince1970: Double(index))
-            )
-        }
-
-        // Below the floor of 10, so it is clamped.
-        try await store.setRetentionLimit(1)
-        #expect(try await store.records().count == Preferences.retentionRange.lowerBound)
     }
 
     // MARK: Targeted and batched writes

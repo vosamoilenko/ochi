@@ -434,7 +434,6 @@ struct CodeDetectionGateTests {
 
     @Test func aSweepIsJudgedUnderOnePresetThroughout() async throws {
         let store = try store()
-        try await store.setRetentionLimit(500)
         for i in 0..<120 {
             try await store.upsert(.text("git rebase -i branch\(i)"), source: "t")
         }

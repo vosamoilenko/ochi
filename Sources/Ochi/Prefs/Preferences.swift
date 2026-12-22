@@ -31,7 +31,9 @@ final class Preferences {
 
     @ObservationIgnored private var pendingFlush: Task<Void, Never>?
 
-    nonisolated static let retentionRange = 10...500
+    nonisolated static let imageStorageRange = 1...50
+
+    nonisolated static let defaultImageStorageGB = 2
 
     nonisolated static let vaultExpiryRange = 0...168
 
@@ -84,11 +86,11 @@ final class Preferences {
         didSet { write(oldValue, bitwardenEnabled, Key.bitwardenEnabled) }
     }
 
-    var retentionPerKind: Int {
+    var imageStorageGB: Int {
         didSet {
-            let clamped = Self.clampRetention(retentionPerKind)
-            if clamped != retentionPerKind { retentionPerKind = clamped; return }
-            write(oldValue, retentionPerKind, Key.retention)
+            let clamped = Self.clampImageStorage(imageStorageGB)
+            if clamped != imageStorageGB { imageStorageGB = clamped; return }
+            write(oldValue, imageStorageGB, Key.imageStorage)
         }
     }
 
@@ -310,7 +312,7 @@ final class Preferences {
             Key.linkPreviews: false,
             Key.mapPreviews: false,
             Key.imageText: true,
-            Key.retention: Retention.limitPerKind,
+            Key.imageStorage: Self.defaultImageStorageGB,
             Key.undoDepth: Undo.defaultDepth,
             Key.bottomPaneHeight: Token.Metric.bottomPaneHeight,
             Key.seenWelcome: false,
@@ -328,7 +330,7 @@ final class Preferences {
         linkPreviewsEnabled = defaults.bool(forKey: Key.linkPreviews)
         mapPreviewsEnabled = defaults.bool(forKey: Key.mapPreviews)
         imageTextEnabled = defaults.bool(forKey: Key.imageText)
-        retentionPerKind = Self.clampRetention(defaults.integer(forKey: Key.retention))
+        imageStorageGB = Self.clampImageStorage(defaults.integer(forKey: Key.imageStorage))
         undoDepth = Undo.clampDepth(defaults.integer(forKey: Key.undoDepth))
         bottomPaneHeight = Token.Metric.clampBottomPaneHeight(
             defaults.double(forKey: Key.bottomPaneHeight)
@@ -369,8 +371,8 @@ final class Preferences {
 
     // MARK: Pure helpers
 
-    nonisolated static func clampRetention(_ value: Int) -> Int {
-        min(max(value, retentionRange.lowerBound), retentionRange.upperBound)
+    nonisolated static func clampImageStorage(_ value: Int) -> Int {
+        min(max(value, imageStorageRange.lowerBound), imageStorageRange.upperBound)
     }
 
     nonisolated static func clampVaultExpiry(_ value: Int) -> Int {
@@ -391,7 +393,7 @@ final class Preferences {
         static let linkPreviews = "linkPreviewsEnabled"
         static let mapPreviews = "mapPreviewsEnabled"
         static let imageText = "imageTextEnabled"
-        static let retention = "retentionPerKind"
+        static let imageStorage = "imageStorageGB"
         static let undoDepth = "undoDepth"
         static let ignoredApps = "ignoredApps"
         static let imageOptimizations = "imageOptimizations"

@@ -1,47 +1,29 @@
 import Foundation
 
+/// Only images are pruned, and by size: every other kind is a few hundred bytes a row, so history is kept.
 enum Retention {
-    static let limitPerKind = 100
+    static let defaultImageBudget = bytes(gigabytes: Preferences.defaultImageStorageGB)
 
-    static func idsToPrune(
-        _ records: [Row],
-        limitPerKind limit: Int = limitPerKind
-    ) -> Set<UUID> {
+    static func bytes(gigabytes: Int) -> Int64 { Int64(gigabytes) * 1_000_000_000 }
+
+    /// The newest image always survives, even when it alone is over the budget.
+    static func idsToPrune(_ images: [Row], budget: Int64) -> Set<UUID> {
+        let newestFirst = images
+            .filter { !$0.isFavorite }
+            .sorted { $0.lastCopiedAt > $1.lastCopiedAt }
+        var used: Int64 = 0
         var doomed: Set<UUID> = []
-        for kind in ClipKind.allCases {
-            let candidates = records
-                .filter { $0.kind == kind && !$0.isFavorite }
-                .sorted { $0.lastCopiedAt > $1.lastCopiedAt }
-            guard candidates.count > limit else { continue }
-            doomed.formUnion(candidates.dropFirst(limit).map(\.id))
+        for (index, row) in newestFirst.enumerated() {
+            used += row.byteSize
+            if index > 0, used > budget { doomed.insert(row.id) }
         }
         return doomed
     }
 
     struct Row: Sendable, Equatable {
         let id: UUID
-        let kind: ClipKind
         let isFavorite: Bool
         let lastCopiedAt: Date
-    }
-}
-
-extension Retention.Row {
-    init(_ record: ClipRecord) {
-        self.init(
-            id: record.id,
-            kind: record.kind,
-            isFavorite: record.isFavorite,
-            lastCopiedAt: record.lastCopiedAt
-        )
-    }
-}
-
-extension Retention {
-    static func idsToPrune(
-        _ records: [ClipRecord],
-        limitPerKind limit: Int = limitPerKind
-    ) -> Set<UUID> {
-        idsToPrune(records.map(Row.init), limitPerKind: limit)
+        let byteSize: Int64
     }
 }

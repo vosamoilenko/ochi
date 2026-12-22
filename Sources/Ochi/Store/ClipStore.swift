@@ -22,17 +22,20 @@ actor ClipStore {
         self.vault = vault
     }
 
-    private var retentionLimit = Retention.limitPerKind
+    private var imageBudget = Retention.defaultImageBudget
 
     private(set) var retentionRowReads = 0
 
+    /// Per refiner key, the oldest `lastCopiedAt` that may still need work: without it every copy rescans the whole history.
+    private var pendingSince: [String: Date] = [:]
+
     private var vaultExpiryHours = Preferences.defaultVaultExpiryHours
 
-    func setRetentionLimit(_ limit: Int) throws {
-        let clamped = Preferences.clampRetention(limit)
-        guard clamped != retentionLimit else { return }
-        retentionLimit = clamped
-        try prune()
+    @discardableResult
+    func setImageBudget(_ bytes: Int64) throws -> Set<UUID> {
+        guard bytes != imageBudget else { return [] }
+        imageBudget = bytes
+        return try pruneImages()
     }
 
     @discardableResult
@@ -76,6 +79,8 @@ actor ClipStore {
 
         if let existing = try modelContext.fetch(descriptor).first {
             existing.lastCopiedAt = now
+            // A recording copied by hand before its thumbnail was ready landed here without one.
+            if existing.blobFilename == nil { existing.blobFilename = blobFilename }
             try modelContext.save()
             return Capture(id: existing.identifier, isNew: false, pruned: expired)
         }
@@ -87,7 +92,7 @@ actor ClipStore {
         return Capture(
             id: item.identifier,
             isNew: true,
-            pruned: try prune(kind: payload.kind).union(expired)
+            pruned: (payload.kind == .image ? try pruneImages() : []).union(expired)
         )
     }
 
@@ -118,19 +123,29 @@ actor ClipStore {
     ) throws -> [ClipRecord] {
         // An array, not a `Set`: `#Predicate` lowers `Array.contains` to an `IN` clause and cannot handle a set.
         let raw = kinds.map(\.rawValue)
+        let since = pendingSince[key] ?? .distantPast
         let descriptor = FetchDescriptor<ClipItem>(
-            predicate: #Predicate { raw.contains($0.kindRaw) },
+            predicate: #Predicate { raw.contains($0.kindRaw) && $0.lastCopiedAt >= since },
             sortBy: [SortDescriptor(\.lastCopiedAt, order: .reverse)]
         )
         return try PerfProbe.shared.measure("store.pending") {
-            Array(
-                try modelContext.fetch(descriptor)
+            let items = try modelContext.fetch(descriptor)
+            // Unstamped, not eligible: a row still blocked by another refiner has to stay in range.
+            let oldestUnstamped = items.last { $0.refinedAt[key] == nil }
+            if let next = oldestUnstamped ?? items.first { pendingSince[key] = next.lastCopiedAt }
+            return Array(
+                items
                     .lazy
                     .filter { $0.isEligible(for: key, kinds: kinds, blockedBy: blockedBy) }
                     .prefix(limit)
                     .map(ClipRecord.init)
             )
         }
+    }
+
+    /// Call when a row can need refining again without having been copied again.
+    private func reopen(_ date: Date) {
+        pendingSince = pendingSince.mapValues { min($0, date) }
     }
 
     /// Always writes the stamp, even on decline, or the row stays on the work list forever.
@@ -153,6 +168,7 @@ actor ClipStore {
         var changed = false
         if let kind = patch.kind, kind != item.kind {
             item.kindRaw = kind.rawValue
+            reopen(item.lastCopiedAt)
             changed = true
         }
         if let detail = patch.detail {
@@ -163,6 +179,7 @@ actor ClipStore {
     }
 
     func reset(key: String, produced: Set<ClipKind>, claimed: Set<ClipKind>, slot: ClipDetail.Slot?) throws {
+        pendingSince = [:]
         let raw = Array(produced.union(claimed)).map(\.rawValue)
         for item in try modelContext.fetch(
             FetchDescriptor<ClipItem>(predicate: #Predicate { raw.contains($0.kindRaw) })
@@ -185,20 +202,20 @@ actor ClipStore {
     }
 
     /// Without `propertiesToFetch` SwiftData faults the whole row in, `detailJSON` included.
-    private func retentionRows(kinds: [ClipKind]) throws -> [Retention.Row] {
+    private func imageRows() throws -> [Retention.Row] {
         retentionRowReads += 1
         return try PerfProbe.shared.measure("store.retentionRows") {
-            let raw = Set(kinds.map(\.rawValue))
+            let raw = ClipKind.image.rawValue
             var descriptor = FetchDescriptor<ClipItem>(
-                predicate: #Predicate { raw.contains($0.kindRaw) && !$0.isFavorite }
+                predicate: #Predicate { $0.kindRaw == raw && !$0.isFavorite }
             )
-            descriptor.propertiesToFetch = [\.identifier, \.kindRaw, \.isFavorite, \.lastCopiedAt]
+            descriptor.propertiesToFetch = [\.identifier, \.isFavorite, \.lastCopiedAt, \.byteSize]
             return try modelContext.fetch(descriptor).map {
                 Retention.Row(
                     id: $0.identifier,
-                    kind: $0.kind,
                     isFavorite: $0.isFavorite,
-                    lastCopiedAt: $0.lastCopiedAt
+                    lastCopiedAt: $0.lastCopiedAt,
+                    byteSize: $0.byteSize
                 )
             }
         }
@@ -226,7 +243,7 @@ actor ClipStore {
         for item in items { item.isFavorite = isFavorite }
         try modelContext.save()
         guard !isFavorite else { return }
-        for kind in Set(items.map(\.kind)) { try prune(kind: kind) }
+        if items.contains(where: { $0.kind == .image }) { try pruneImages() }
     }
 
     func setText(_ id: UUID, _ text: String) throws -> SetTextOutcome {
@@ -249,6 +266,7 @@ actor ClipStore {
         // The kind is kept on edit: resetting it would flash a code clip to a text card in the open editor until `CodeDetectRefiner` re-runs.
         item.detailJSON = nil
         item.refinedAt = [:]
+        reopen(item.lastCopiedAt)
         try modelContext.save()
 
         return mergedID.map(SetTextOutcome.mergedWith) ?? .updated
@@ -365,6 +383,7 @@ actor ClipStore {
         for snapshot in snapshots where !taken.contains(snapshot.contentHash) {
             taken.insert(snapshot.contentHash)
             modelContext.insert(makeItem(snapshot))
+            reopen(snapshot.lastCopiedAt)
             restored.append(snapshot.identifier)
         }
         guard !restored.isEmpty else { return [] }
@@ -480,26 +499,15 @@ actor ClipStore {
         return try modelContext.fetch(descriptor)
     }
 
-    /// Favorites are excluded from the count too: they do not consume a slot, so counting them would evict rolling clips.
+    /// Favorites are excluded from the total too: they do not use up the budget, so counting them would evict rolling images.
     @discardableResult
-    private func prune(kind: ClipKind? = nil) throws -> Set<UUID> {
+    private func pruneImages() throws -> Set<UUID> {
         PerfProbe.shared.count("store.prune")
-        let over = try (kind.map { [$0] } ?? ClipKind.allCases).filter(isOverLimit)
-        guard !over.isEmpty else { return [] }
-
-        let doomed = Array(Retention.idsToPrune(try retentionRows(kinds: over), limitPerKind: retentionLimit))
+        let doomed = Array(Retention.idsToPrune(try imageRows(), budget: imageBudget))
         guard !doomed.isEmpty else { return [] }
         try modelContext.delete(model: ClipItem.self, where: #Predicate { doomed.contains($0.identifier) })
         try modelContext.save()
         return Set(doomed)
-    }
-
-    private func isOverLimit(_ kind: ClipKind) throws -> Bool {
-        let raw = kind.rawValue
-        let descriptor = FetchDescriptor<ClipItem>(
-            predicate: #Predicate { $0.kindRaw == raw && !$0.isFavorite }
-        )
-        return try modelContext.fetchCount(descriptor) > retentionLimit
     }
 
     private func makeItem(

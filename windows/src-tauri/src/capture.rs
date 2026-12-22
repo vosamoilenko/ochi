@@ -5,11 +5,12 @@ use image::{ImageBuffer, Rgba};
 use ochi_core::models::{CaptureRect, ClipKind, NewClip, RecordingPhase};
 use std::borrow::Cow;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
+use uuid::Uuid;
 
 pub fn find_ffmpeg() -> Option<PathBuf> {
     if let Ok(output) = Command::new("where").arg("ffmpeg").output() {
@@ -323,6 +324,35 @@ pub fn start_recording(app: &AppHandle, state: &Arc<AppState>, rect: CaptureRect
     Ok(())
 }
 
+/// One small frame for the shelf card; the movie itself stays where it was saved.
+fn recording_still(state: &Arc<AppState>, movie: &Path, length: Duration) -> Option<String> {
+    let ffmpeg = find_ffmpeg()?;
+    let still = state
+        .store
+        .lock()
+        .unwrap()
+        .blobs_dir()
+        .join(format!("{}.jpg", Uuid::new_v4()));
+    // A moment in, not the first frame: a recording often opens on the picker still closing.
+    let moment = (length.as_secs_f64() / 4.0).min(1.0);
+    let mut cmd = Command::new(ffmpeg);
+    cmd.args(["-y", "-ss", &format!("{moment:.2}"), "-i"])
+        .arg(movie)
+        .args(["-frames:v", "1", "-vf", "scale=400:-2"])
+        .arg(&still)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let _ = cmd.status().ok()?;
+    still.exists().then(|| still.to_string_lossy().into_owned())
+}
+
 pub fn stop_recording(app: &AppHandle, state: &Arc<AppState>, discard: bool) -> Result<(), String> {
     let active = state.active_recorder.lock().unwrap().take();
     if let Some(mut rec) = active {
@@ -336,12 +366,13 @@ pub fn stop_recording(app: &AppHandle, state: &Arc<AppState>, discard: bool) -> 
         } else if rec.output_path.exists() {
             let path_str = rec.output_path.to_string_lossy().into_owned();
             let _ = clipboard::write_text_and_paste(state, &path_str, 0);
+            let still = recording_still(state, &rec.output_path, rec.started_at.elapsed());
             let _ = state.store.lock().unwrap().upsert(NewClip {
                 kind: Some(ClipKind::File),
                 text: path_str.clone(),
                 ocr_text: None,
                 source_app: Some("Ochi Recording".into()),
-                blob_path: None,
+                blob_path: still,
                 image_width: None,
                 image_height: None,
             });

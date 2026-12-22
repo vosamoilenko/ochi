@@ -11,6 +11,7 @@ import {
   Palette,
   Pencil,
   Pin,
+  Play,
   Search,
   Settings,
   Shield,
@@ -605,6 +606,38 @@ function ClipCardBody({
         >
           {clip.text}
         </span>
+      </div>
+    );
+  }
+
+  if (clip.kind === "file" && clip.blobPath) {
+    return (
+      <div style={{ height: "100%", position: "relative" }} title={clip.text}>
+        <img
+          src={fileToAssetUrl(clip.blobPath)}
+          alt="Screen recording"
+          style={{
+            width: "100%",
+            height: "100%",
+            objectFit: imageFit === "fit" ? "contain" : "cover",
+            borderRadius: 8,
+            background: "#000",
+          }}
+        />
+        <div style={{ position: "absolute", inset: 0, display: "grid", placeItems: "center" }}>
+          <div
+            style={{
+              display: "grid",
+              placeItems: "center",
+              width: 32,
+              height: 32,
+              borderRadius: "50%",
+              background: "rgba(0,0,0,0.45)",
+            }}
+          >
+            <Play size={14} color="#fff" fill="#fff" />
+          </div>
+        </div>
       </div>
     );
   }

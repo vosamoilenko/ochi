@@ -143,6 +143,7 @@ struct Clip: Identifiable, Equatable {
 
     func matchesSearch(_ needle: SearchNeedle) -> Bool {
         needle.matches(text)
+            || needle.matches(imageText)
             || needle.matches(colorHex)
             || needle.matches(fileName)
             || needle.matches(linkTitle)

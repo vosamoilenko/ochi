@@ -18,12 +18,10 @@ enum NClipCommands {
             return .clips(wireClips(model.clips, limit: limit))
 
         case .search(let query, let limit):
-            let matches: [Clip] = if let needle = Clip.SearchNeedle(query) {
-                model.clips.filter { $0.matchesSearch(needle) }
-            } else {
-                model.clips
-            }
-            return .clips(wireClips(matches, limit: limit))
+            let needle = Clip.SearchNeedle(query)
+            return .clips(wireClips(model.clips, limit: limit) { clip in
+                needle.map(clip.matchesSearch) ?? true
+            })
 
         case .get(let index, let reveal):
             guard let clip = clip(at: index, in: model) else { return .noSuchClip(index) }
@@ -85,12 +83,18 @@ enum NClipCommands {
     }
 
     /// Reads `model.clips`, not `visibleClips`, which is narrowed by the panel's filter and search.
-    static func wireClips(_ clips: [Clip], limit: Int) -> [WireClip] {
+    /// Numbered before filtering: `get`, `paste` and `rm` take a position in the whole history, not in the matches.
+    static func wireClips(
+        _ clips: [Clip],
+        limit: Int,
+        where matches: (Clip) -> Bool = { _ in true }
+    ) -> [WireClip] {
         clips
             .sorted { $0.createdAt > $1.createdAt }
-            .prefix(max(0, min(limit, maxLimit)))
             .enumerated()
-            .map { wireClip($1, index: $0 + 1) }
+            .filter { matches($0.element) }
+            .prefix(max(0, min(limit, maxLimit)))
+            .map { wireClip($0.element, index: $0.offset + 1) }
     }
 
     static func wireClip(_ clip: Clip, index: Int) -> WireClip {

@@ -67,46 +67,6 @@ struct IdleCostTests {
         #expect(await service.handle(reading(2, "later")) == .text("later"))
     }
 
-    // MARK: - prune's narrow read
-
-    @Test func theNarrowRowProjectionPrunesTheSameSetAsAWholeRecord() {
-        let now = Date(timeIntervalSince1970: 1_000_000)
-        let records = (0..<10).map { index in
-            ClipRecord(
-                id: UUID(),
-                contentHash: "hash-\(index)",
-                kind: index.isMultiple(of: 3) ? .image : .text,
-                createdAt: now,
-                lastCopiedAt: now.addingTimeInterval(-Double(index)),
-                isFavorite: index == 1 || index == 8,
-                sourceBundleID: "com.apple.Terminal",
-                byteSize: 0
-            )
-        }
-
-        #expect(
-            Retention.idsToPrune(records, limitPerKind: 2)
-                == Retention.idsToPrune(records.map(Retention.Row.init), limitPerKind: 2)
-        )
-    }
-
-    @Test func pruningKeepsExactlyTheRetentionLimit() async throws {
-        let store = try ClipStore.inMemory()
-        // 10 is `Preferences.retentionRange.lowerBound`; a smaller limit is clamped up to it.
-        try await store.setRetentionLimit(10)
-        for index in 0..<16 {
-            try await store.upsert(
-                .text("clip \(index)"),
-                source: "com.apple.Terminal",
-                now: Date(timeIntervalSince1970: 1_000 + Double(index))
-            )
-        }
-
-        let survivors = try await store.records()
-        #expect(survivors.count == 10)
-        #expect(Set(survivors.map(\.contentHash)).count == 10)
-    }
-
     // MARK: - the batched deliver
 
     @MainActor
