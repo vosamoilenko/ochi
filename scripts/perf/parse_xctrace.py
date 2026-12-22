@@ -75,7 +75,9 @@ def parse_time_profile(trace_path: str) -> dict[str, Any]:
             except ValueError:
                 weight_ms = 1.0
 
-        bt_el = row.find("backtrace")
+        bt_el = row.find("tagged-backtrace")
+        if bt_el is None:
+            bt_el = row.find("backtrace")
         if bt_el is None:
             continue
         bt = resolve(bt_el, index)
@@ -202,6 +204,63 @@ def parse_allocations(trace_path: str, schemas: set[str]) -> dict[str, Any]:
     return {}
 
 
+def parse_process_cpu(trace_path: str, schemas: set[str]) -> dict[str, Any]:
+    if "ProcessCPUUsage" not in schemas:
+        return {}
+    xpath = '/trace-toc/run[@number="1"]/data/table[@schema="ProcessCPUUsage"]'
+    xml_text = run_xctrace_export(trace_path, ["--xpath", xpath])
+    if not xml_text.strip():
+        return {}
+    root = ET.fromstring(xml_text)
+    index = build_ref_index(root)
+    vals: list[float] = []
+    for row in root.findall(".//row"):
+        el = row.find("system-cpu-percent") or row.find("cpu-percent")
+        if el is None:
+            continue
+        r = resolve(el, index)
+        try:
+            vals.append(float(r.text or "0"))
+        except ValueError:
+            pass
+    if not vals:
+        return {}
+    return {
+        "samples": len(vals),
+        "avgCpuPct": round(sum(vals) / len(vals), 2),
+        "maxCpuPct": round(max(vals), 2),
+    }
+
+
+def parse_hangs(trace_path: str, schemas: set[str]) -> list[dict[str, Any]]:
+    hangs: list[dict[str, Any]] = []
+    for schema in ("potential-hangs", "hang-risks"):
+        if schema not in schemas:
+            continue
+        xpath = f'/trace-toc/run[@number="1"]/data/table[@schema="{schema}"]'
+        xml_text = run_xctrace_export(trace_path, ["--xpath", xpath])
+        if not xml_text.strip():
+            continue
+        root = ET.fromstring(xml_text)
+        index = build_ref_index(root)
+        for row in root.findall(".//row"):
+            msg_el = row.find("message") or row.find("narrative")
+            sev_el = row.find("severity")
+            dur_el = row.find("duration")
+            entry: dict[str, Any] = {"schema": schema}
+            if sev_el is not None:
+                entry["severity"] = resolve(sev_el, index).text or ""
+            if msg_el is not None:
+                entry["message"] = (resolve(msg_el, index).text or "").strip()
+            if dur_el is not None:
+                try:
+                    entry["durationMs"] = round(float(resolve(dur_el, index).text or "0") / 1_000_000.0, 2)
+                except ValueError:
+                    pass
+            hangs.append(entry)
+    return hangs[:30]
+
+
 def inspect_trace(trace_path: str) -> dict[str, Any]:
     tables = parse_toc(trace_path)
     schemas = {t["schema"] for t in tables}
@@ -212,6 +271,12 @@ def inspect_trace(trace_path: str) -> dict[str, Any]:
     }
     if "time-profile" in schemas:
         summary["timeProfile"] = parse_time_profile(trace_path)
+    cpu = parse_process_cpu(trace_path, schemas)
+    if cpu:
+        summary["processCPU"] = cpu
+    hangs = parse_hangs(trace_path, schemas)
+    if hangs:
+        summary["hangs"] = hangs
     hitches = parse_hitches(trace_path, schemas)
     if hitches:
         summary["hitches"] = hitches

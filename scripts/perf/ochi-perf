@@ -659,6 +659,8 @@ def cmd_all(args: argparse.Namespace) -> int:
     cmd_doctor(args)
 
     bench_jsonl = out_dir / "bench.jsonl"
+    if bench_jsonl.exists():
+        bench_jsonl.unlink()
     env = {
         "OCHI_PERF": "1",
         "OCHI_PERF_SCALE": args.scale,

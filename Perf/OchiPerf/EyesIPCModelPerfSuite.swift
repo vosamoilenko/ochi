@@ -275,11 +275,13 @@ struct EyesIPCModelPerfSuite {
     @Test(.enabled(if: PerfConfig.suiteEnabled("model")))
     func appModelAndReducerPerf() {
         let clips10k = PerfFixtures.makeClips(count: PerfConfig.scale.scaled(10_000, min: 4_000))
-        let model = AppModel(clips: clips10k, startExpanded: true)
+        let model = AppModel(clips: clips10k)
+        model.send(.hotkey)
         let ids = clips10k.map(\.id)
 
         // 1) Typing search query across 10k clips on MainActor
         model.send(.beginSearch(""))
+        #expect(model.state.isSearching)
         let queries = ["a", "ac", "acc", "acce", "accel", "accelerate", "vDSP", "nonexistent_xyz"]
         var qIdx = 0
         _ = PerfMeasure.sync(
