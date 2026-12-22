@@ -108,6 +108,18 @@
         "resizable": true,
         "center": true,
         "visible": false
+      },
+      {
+        "label": "welcome",
+        "title": "Welcome to Ochi",
+        "url": "index.html?view=welcome",
+        "width": 720,
+        "height": 648,
+        "decorations": false,
+        "resizable": false,
+        "center": true,
+        "shadow": true,
+        "visible": false
       }
     ],
     "security": {

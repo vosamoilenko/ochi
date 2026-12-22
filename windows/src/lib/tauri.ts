@@ -92,6 +92,16 @@ export async function openSettingsWindow(tab?: string): Promise<void> {
   await invoke("open_settings_window", { tab: tab ?? "general" });
 }
 
+export async function openWelcomeWindow(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("open_welcome_window");
+}
+
+export async function closeWelcomeWindow(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("close_welcome_window");
+}
+
 export async function closeDrawOverlay(): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke("close_draw_overlay");

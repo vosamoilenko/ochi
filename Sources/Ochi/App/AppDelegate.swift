@@ -508,6 +508,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(.separator())
         menu.addItem(
+            withTitle: "Quick Tour…",
+            action: #selector(openWelcome),
+            keyEquivalent: ""
+        ).target = self
+        menu.addItem(
             withTitle: "Settings…",
             action: #selector(openSettings),
             keyEquivalent: ","
@@ -558,6 +563,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let raw = sender.representedObject as? String,
               let mode = InputOverlayMode(rawValue: raw) else { return }
         preferences.inputOverlay.mode = mode
+    }
+
+    @objc private func openWelcome() {
+        settings?.showWelcome()
     }
 
     @objc private func openSettings() {
