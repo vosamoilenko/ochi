@@ -11,6 +11,7 @@ public struct Command: Equatable, Sendable {
         case remove(index: Int)
         case star(index: Int, on: Bool?)
         case watch
+        case mcp
         case ping
         case install
         case uninstall
@@ -103,6 +104,8 @@ public enum Arguments {
             return .star(index: try index(first, default: nil), on: on)
         case "watch":
             return .watch
+        case "mcp":
+            return .mcp
         case "ping":
             return .ping
         case "install":
@@ -150,6 +153,7 @@ public enum Arguments {
           nclip rm INDEX             delete a clip (starred clips are kept)
           nclip star INDEX [on|off]  star, unstar, or toggle
           nclip watch                one JSON line per capture, until interrupted
+          nclip mcp                  serve the history to coding agents, read-only
           nclip ping                 whether the app is listening
           nclip install|uninstall    put nclip on your PATH, or take it off
 

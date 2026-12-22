@@ -18,12 +18,12 @@ Extends the MacBook Pro notch with two subtle eyes that follow the pointer, blin
 ![Ochi always-on notch eyes](assets/screenshot-eyes.png)
 
 ### Clipboard shelf
-Hover the notch or press `⌥⌘K` to open recent clips — notes, links, colors, gradients, OCR'd screenshots, syntax-highlighted code, and files.
+Hover the notch or press `⌥⌘K` to open recent clips — notes, links, colors, gradients, screenshots, syntax-highlighted code, files, and thumbnails of your Ochi recordings. Search covers the text inside screenshots too.
 
 ![Ochi clipboard shelf](assets/screenshot-shelf.png)
 
 ### Core settings
-Four focused tabs for permissions, interactive shortcuts map, dual-audio capture defaults, and on-device dictation.
+Five focused tabs for permissions, appearance, interactive shortcuts map, dual-audio capture defaults, and on-device dictation.
 
 ![Ochi settings](assets/screenshot-settings.png)
 
@@ -58,6 +58,20 @@ Open **Settings…** from the eye icon in the menu bar:
 | `⌃⌥⇧8` | Repeat last screenshot region |
 
 All speech transcription and OCR run **100% on-device**.
+
+Text history is kept until you erase it. Only stored images have a size limit (**Settings > General > Storage**).
+
+## Search by meaning
+
+Finds a clip when you remember what it was about but not its words, in any language: "plane ticket" finds the German flight details you copied. Switch it on in **Settings > General > Search**. It downloads a 112 MB model once and then runs on your Mac. Off by default, Mac only.
+
+## Let coding agents search your history
+
+Claude Code, Codex, and other MCP clients can look up what you copied. Switch on **Settings > General > Coding agents**, then copy the connect command from the same place and run it once.
+
+- Off by default, read-only, Mac only.
+- Vault secrets are never shared, and anything that looks like a credential is masked.
+- What an agent reads is sent to that agent's AI provider.
 
 ## Modules
 

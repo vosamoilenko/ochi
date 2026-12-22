@@ -101,6 +101,7 @@ struct SettingsView: View {
     var wipeStorage: () async -> Void = {}
     var vaultCount: () async -> Int? = { nil }
     var eraseVault: () async -> Void = {}
+    var meaning: MeaningSearch?
     var studio: CaptureStudio?
 
     // Capture studio preferences stored in UserDefaults.standard
@@ -128,6 +129,7 @@ struct SettingsView: View {
 
     @State private var usage: StorageUsage?
     @State private var isWipeArmed = false
+    @State private var copiedSetup: AgentSetup?
     @State private var vaultItems: Int?
     @State private var isVaultEraseArmed = false
     @State private var dictationDevices: [AudioObjects.InputDevice] = []
@@ -159,6 +161,8 @@ struct SettingsView: View {
                 case .general:
                     permissions
                     behavior
+                    search
+                    codingAgents
                     inputOverlay
                     privacyAndSecrets
                     storage
@@ -311,6 +315,70 @@ struct SettingsView: View {
                 Toggle("", isOn: $preferences.isCapturePaused)
                     .labelsHidden()
                     .toggleStyle(NotchSwitchStyle())
+            }
+        }
+    }
+
+    private var search: some View {
+        SettingsSection(title: "Search") {
+            SettingsRow(
+                label: "Search by meaning",
+                detail: meaningDetail,
+                problem: meaningProblem
+            ) {
+                HStack(spacing: Token.Metric.base) {
+                    if meaningProblem != nil {
+                        ChipButton(title: "Try again") { meaning?.setEnabled(true) }
+                    }
+                    Toggle("", isOn: $preferences.meaningSearchEnabled)
+                        .labelsHidden()
+                        .toggleStyle(NotchSwitchStyle())
+                }
+            }
+        }
+    }
+
+    private var meaningDetail: String {
+        switch meaning?.status {
+        case .downloading(let fraction): "Downloading the search model, \(Int(fraction * 100))%."
+        case .ready: "Finds related clips in any language. Runs on this Mac."
+        default: "Finds related clips in any language. Runs on this Mac after one 112 MB download."
+        }
+    }
+
+    private var meaningProblem: String? {
+        if case .failed(let reason) = meaning?.status { reason } else { nil }
+    }
+
+    private var codingAgents: some View {
+        SettingsSection(title: "Coding agents") {
+            SettingsRow(
+                label: "Let agents search your history",
+                detail: "Read-only, for agents you connect. What they read goes to their AI provider. "
+                    + "Vault secrets are never shared."
+            ) {
+                Toggle("", isOn: $preferences.cliEnabled)
+                    .labelsHidden()
+                    .toggleStyle(NotchSwitchStyle())
+            }
+
+            if preferences.cliEnabled {
+                RowDivider()
+
+                SettingsRow(
+                    label: "Connect an agent",
+                    detail: "Copy the command and run it once in Terminal."
+                ) {
+                    HStack(spacing: Token.Metric.base) {
+                        ForEach(AgentSetup.allCases, id: \.self) { agent in
+                            ChipButton(title: copiedSetup == agent ? "Copied" : agent.label) {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(agent.command, forType: .string)
+                                copiedSetup = agent
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1151,6 +1219,7 @@ struct SettingsView: View {
             + "Thumbs \(StorageUsage.formatted(usage.thumbnails)) · "
             + "DB \(StorageUsage.formatted(usage.database)) · "
             + "Captures \(StorageUsage.formatted(usage.capture))"
+            + (usage.search > 0 ? " · Search \(StorageUsage.formatted(usage.search))" : "")
     }
 
     private func abbreviatedPath(_ path: String) -> String {

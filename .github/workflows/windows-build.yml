@@ -71,7 +71,7 @@ jobs:
           if-no-files-found: error
 
       - name: Attach Windows installers to GitHub Release
-        if: github.event_name == 'release'
+        if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

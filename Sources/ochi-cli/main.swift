@@ -35,6 +35,14 @@ func run() -> ExitCode {
         if result.isFailure { Output.error(result.message); return .usage }
         Output.line(result.message)
         return .ok
+    case .mcp:
+        // A connection per question: the app may be restarted while an agent session stays open.
+        MCPServer(ask: { request in
+            let client = try connect(launch: false)
+            try client.send(request)
+            return try client.receive()
+        }).run(write: Output.line)
+        return .ok
     default:
         return talk(command)
     }
@@ -65,7 +73,7 @@ func talk(_ command: Command) -> ExitCode {
         request = .watch
     case .ping:
         request = .ping
-    case .help, .version, .install, .uninstall:
+    case .help, .version, .install, .uninstall, .mcp:
         return .usage
     }
 
