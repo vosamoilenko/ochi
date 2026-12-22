@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default capability for all Ochi Windows surfaces",
-  "windows": ["eyes", "shelf", "pill", "overlay", "draw", "picker", "settings"],
+  "windows": ["eyes", "shelf", "pill", "overlay", "draw", "picker", "settings", "welcome"],
   "permissions": [
     "core:default",
     "core:event:default",
