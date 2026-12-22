@@ -29,6 +29,13 @@ actor ClipStore {
     /// Per refiner key, the oldest `lastCopiedAt` that may still need work: without it every copy rescans the whole history.
     private var pendingSince: [String: Date] = [:]
 
+    /// Warm snapshot of `ClipRecord`s populated on first `records()` read and kept in sync on writes,
+    /// avoiding O(N) SwiftData row faulting + JSON decoding on every `AppModel.refresh()`.
+    private var recordCache: [UUID: ClipRecord]?
+    private var orderedRecords: [ClipRecord]?
+    /// Tracks whether any row currently carries a `vaultRef`, so `sweepExpiredSecrets` skips SQLite when none exist.
+    private var hasVaultedRows: Bool?
+
     private var vaultExpiryHours = Preferences.defaultVaultExpiryHours
 
     @discardableResult
@@ -82,6 +89,7 @@ actor ClipStore {
             // A recording copied by hand before its thumbnail was ready landed here without one.
             if existing.blobFilename == nil { existing.blobFilename = blobFilename }
             try modelContext.save()
+            cacheUpsert(existing)
             return Capture(id: existing.identifier, isNew: false, pruned: expired)
         }
 
@@ -89,6 +97,7 @@ actor ClipStore {
         item.blobFilename = blobFilename
         modelContext.insert(item)
         try modelContext.save()
+        cacheUpsert(item)
         return Capture(
             id: item.identifier,
             isNew: true,
@@ -104,6 +113,12 @@ actor ClipStore {
 
     /// Blob names come from the detail, not a hand-written column list: GC deletes every file this does not name.
     func liveBlobFilenames() throws -> Set<String> {
+        if let cached = recordCache {
+            return cached.values.reduce(into: Set<String>()) { live, record in
+                live.formUnion(record.detail?.blobFilenames ?? [])
+                if let blob = record.blobFilename { live.insert(blob) }
+            }
+        }
         var descriptor = FetchDescriptor<ClipItem>()
         // Projection keeps GC from faulting in every row's `previewText`.
         descriptor.propertiesToFetch = [\.detailJSON, \.blobFilename]
@@ -158,7 +173,10 @@ actor ClipStore {
         now: Date = Date()
     ) throws -> Bool {
         guard let item = try item(patch.id) else { return false }
-        defer { item.refinedAt[key] = now }
+        defer {
+            item.refinedAt[key] = now
+            cacheUpsert(item)
+        }
 
         guard claimed.contains(item.kind) else {
             try modelContext.save()
@@ -180,6 +198,7 @@ actor ClipStore {
 
     func reset(key: String, produced: Set<ClipKind>, claimed: Set<ClipKind>, slot: ClipDetail.Slot?) throws {
         pendingSince = [:]
+        invalidateRecordCache()
         let raw = Array(produced.union(claimed)).map(\.rawValue)
         for item in try modelContext.fetch(
             FetchDescriptor<ClipItem>(predicate: #Predicate { raw.contains($0.kindRaw) })
@@ -195,9 +214,26 @@ actor ClipStore {
 
     func records() throws -> [ClipRecord] {
         try PerfProbe.shared.measure("store.records") {
-            try modelContext
+            if let ordered = orderedRecords { return ordered }
+            if let cached = recordCache {
+                let sorted = cached.values.sorted { $0.lastCopiedAt > $1.lastCopiedAt }
+                orderedRecords = sorted
+                return sorted
+            }
+            let fetched = try modelContext
                 .fetch(FetchDescriptor<ClipItem>(sortBy: [SortDescriptor(\.lastCopiedAt, order: .reverse)]))
                 .map(ClipRecord.init)
+            var byID: [UUID: ClipRecord] = [:]
+            byID.reserveCapacity(fetched.count)
+            var anyVaulted = false
+            for record in fetched {
+                byID[record.id] = record
+                if record.vaultRef != nil { anyVaulted = true }
+            }
+            recordCache = byID
+            orderedRecords = fetched
+            hasVaultedRows = anyVaulted
+            return fetched
         }
     }
 
@@ -242,6 +278,7 @@ actor ClipStore {
         guard !items.isEmpty else { return }
         for item in items { item.isFavorite = isFavorite }
         try modelContext.save()
+        for item in items { cacheUpsert(item) }
         guard !isFavorite else { return }
         if items.contains(where: { $0.kind == .image }) { try pruneImages() }
     }
@@ -268,6 +305,8 @@ actor ClipStore {
         item.refinedAt = [:]
         reopen(item.lastCopiedAt)
         try modelContext.save()
+        if let mergedID { cacheRemove(mergedID) }
+        cacheUpsert(item)
 
         return mergedID.map(SetTextOutcome.mergedWith) ?? .updated
     }
@@ -289,6 +328,8 @@ actor ClipStore {
         item.vaultRef = ref
         do {
             try modelContext.save()
+            hasVaultedRows = true
+            cacheUpsert(item)
             return true
         } catch {
             item.previewText = plaintext
@@ -303,22 +344,27 @@ actor ClipStore {
         guard let item = try item(id) else { return }
         item.lastCopiedAt = now
         try modelContext.save()
+        cacheUpsert(item)
     }
 
     func touch(_ stamps: [UUID: Date]) throws {
         guard !stamps.isEmpty else { return }
         let ids = Set(stamps.keys)
         let descriptor = FetchDescriptor<ClipItem>(predicate: #Predicate { ids.contains($0.identifier) })
-        for item in try modelContext.fetch(descriptor) {
+        let touched = try modelContext.fetch(descriptor)
+        for item in touched {
             guard let stamp = stamps[item.identifier] else { continue }
             item.lastCopiedAt = stamp
         }
         try modelContext.save()
+        for item in touched { cacheUpsert(item) }
     }
 
     func delete(_ ids: [UUID]) throws {
-        for item in try items(ids) { modelContext.delete(item) }
+        let doomed = try items(ids)
+        for item in doomed { modelContext.delete(item) }
         try modelContext.save()
+        for id in ids { cacheRemove(id) }
     }
 
     // MARK: - Undo
@@ -380,20 +426,28 @@ actor ClipStore {
         var taken = Set(try modelContext.fetch(descriptor).map(\.contentHash))
 
         var restored: [UUID] = []
+        var insertedItems: [ClipItem] = []
         for snapshot in snapshots where !taken.contains(snapshot.contentHash) {
             taken.insert(snapshot.contentHash)
-            modelContext.insert(makeItem(snapshot))
+            let item = makeItem(snapshot)
+            modelContext.insert(item)
+            insertedItems.append(item)
             reopen(snapshot.lastCopiedAt)
             restored.append(snapshot.identifier)
+            if snapshot.vaultRef != nil { hasVaultedRows = true }
         }
         guard !restored.isEmpty else { return [] }
         try modelContext.save()
+        for item in insertedItems { cacheUpsert(item) }
         return restored
     }
 
     func wipeAll() async throws {
         try modelContext.delete(model: ClipItem.self)
         try modelContext.save()
+        recordCache = [:]
+        orderedRecords = []
+        hasVaultedRows = false
         // Rows first, then the Keychain items, as in `eraseVault`.
         try await vault.removeAll()
     }
@@ -401,6 +455,13 @@ actor ClipStore {
     @discardableResult
     func sweepExpiredSecrets(now: Date = Date()) async throws -> Set<UUID> {
         guard vaultExpiryHours > 0 else { return [] }
+        if hasVaultedRows == false { return [] }
+        if hasVaultedRows == nil {
+            let anyVaulted = FetchDescriptor<ClipItem>(predicate: #Predicate { $0.vaultRef != nil })
+            let count = try modelContext.fetchCount(anyVaulted)
+            hasVaultedRows = count > 0
+            if count == 0 { return [] }
+        }
         let cutoff = now.addingTimeInterval(-Double(vaultExpiryHours) * 3600)
         let descriptor = FetchDescriptor<ClipItem>(
             predicate: #Predicate { $0.vaultRef != nil && $0.lastCopiedAt < cutoff }
@@ -414,6 +475,8 @@ actor ClipStore {
             modelContext.delete(item)
         }
         try modelContext.save()
+        for id in swept { cacheRemove(id) }
+        hasVaultedRows = nil
         return swept
     }
 
@@ -449,6 +512,8 @@ actor ClipStore {
         let erased = Set(try modelContext.fetch(descriptor).map(\.identifier))
         try modelContext.delete(model: ClipItem.self, where: #Predicate { $0.vaultRef != nil })
         try modelContext.save()
+        for id in erased { cacheRemove(id) }
+        hasVaultedRows = false
         // After the rows: a failure here leaves unreferenced items the next erase collects; the other order leaves rows that cannot paste.
         try await vault.removeAll()
         return erased
@@ -464,12 +529,31 @@ actor ClipStore {
         if let row {
             modelContext.delete(row)
             try modelContext.save()
+            if let deleted { cacheRemove(deleted) }
+            hasVaultedRows = nil
         }
         try await vault.remove(ref)
         return deleted
     }
 
     // MARK: - Private
+
+    private func cacheUpsert(_ item: ClipItem) {
+        guard recordCache != nil else { return }
+        recordCache?[item.identifier] = ClipRecord(item)
+        orderedRecords = nil
+    }
+
+    private func cacheRemove(_ id: UUID) {
+        guard recordCache != nil else { return }
+        recordCache?.removeValue(forKey: id)
+        orderedRecords = nil
+    }
+
+    private func invalidateRecordCache() {
+        recordCache = nil
+        orderedRecords = nil
+    }
 
     private func write(_ detail: ClipDetail, to item: ClipItem) -> Bool {
         // `.nothing` leaves the column empty, so another refiner can still write its own detail.
@@ -507,6 +591,7 @@ actor ClipStore {
         guard !doomed.isEmpty else { return [] }
         try modelContext.delete(model: ClipItem.self, where: #Predicate { doomed.contains($0.identifier) })
         try modelContext.save()
+        for id in doomed { cacheRemove(id) }
         return Set(doomed)
     }
 
