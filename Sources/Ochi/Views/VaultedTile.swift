@@ -51,7 +51,8 @@ struct VaultedTile: View {
             .padding(.horizontal, Token.Metric.base + 2)
             .padding(.vertical, 3)
             .glassEffect(Token.Surface.overlay, in: Capsule(style: .continuous))
-            .padding(shelf.contentInset)
+            .padding(.top, shelf.contentInset)
+            .padding(.trailing, shelf.contentInset + Token.Metric.overlayChipSize + Token.Metric.base)
             // No gesture: a `Button` here does not reliably win against the card's `DragGesture(minimumDistance: 0)`;
             // `ClipTile.press` decides at mouse-up.
             .onHover(perform: onChipHover)

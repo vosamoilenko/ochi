@@ -293,7 +293,7 @@ final class NotchWindowController {
                 guard let self else { return }
                 // Reported before the early return below: a claimant left believing it holds the keyboard would never be handed it again.
                 self.keyboard.panelKeyChanged(false)
-                guard self.isKey else { return }
+                guard self.isKey, !self.model.isClipMenuOpen else { return }
                 self.isKey = false
                 self.model.send(.resignedKey)
             }
@@ -594,7 +594,7 @@ final class NotchWindowController {
     }
 
     private func clickedAway(at location: CGPoint) {
-        guard model.state.isExpanded else { return }
+        guard model.state.isExpanded, !model.isClipMenuOpen else { return }
         guard clickIsOutsidePanel(
             location,
             exitRect: geometry?.exitRect,
@@ -632,7 +632,9 @@ final class NotchWindowController {
     private func pointerMovedTail(_ location: CGPoint, _ geometry: NotchGeometry) {
         if model.state.isExpanded {
             isPointerInPanel = geometry.exitRect.contains(location)
-            if !geometry.exitRect.contains(location) {
+            if model.isClipMenuOpen {
+                hover.cancelPending()
+            } else if !geometry.exitRect.contains(location) {
                 hover.scheduleClose { [weak self] in
                     self?.model.send(.pointerLeftPanel)
                 }

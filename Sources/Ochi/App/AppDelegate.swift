@@ -77,6 +77,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             studio: studio
         )
         model.openSettings = { [weak settings] in settings?.showSettings() }
+        model.editVideoClip = { [weak studio] url in studio?.editVideo(url) }
+        model.fitVideoClip = { [weak studio] url in studio?.fit(url) }
+        model.saveFileAs = { [weak studio] url in studio?.saveAs(url) }
+        model.shareURL = { [weak studio] url, view in studio?.share(url, from: view) }
+        model.pinImageURL = { [weak studio] url in studio?.pin(url) }
         self.settings = settings
 
         LoginItem.reconcile(into: preferences)
