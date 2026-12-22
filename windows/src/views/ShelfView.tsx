@@ -74,6 +74,7 @@ export function ShelfView() {
     glassCornerRadius: 22,
   });
   const searchRef = useRef<HTMLInputElement>(null);
+  const shelfRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -301,6 +302,15 @@ export function ShelfView() {
 
       {/* Horizontal shelf of clip cards */}
       <div
+        ref={shelfRef}
+        onWheel={(e) => {
+          const el = shelfRef.current;
+          if (!el) return;
+          if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && e.deltaY !== 0) {
+            el.scrollLeft += e.deltaY;
+            e.preventDefault();
+          }
+        }}
         style={{
           display: "flex",
           gap: 12,
