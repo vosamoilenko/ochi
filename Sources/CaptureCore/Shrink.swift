@@ -255,8 +255,8 @@ public enum Shrink {
             dst.path,
         ]
 
-        // Prefer Apple Silicon VideoToolbox hardware encoding (5–10x faster, far lower battery draw),
-        // falling back seamlessly to libx264 if hardware encoding is unavailable or rejects an input.
+        // Prefer Apple Silicon VideoToolbox hardware encoding (~2x lower CPU draw and smaller output
+        // on the Media Engine), falling back seamlessly to libx264 if unavailable or if an input fails.
         let hwArgs = commonPrefix + [
             "-c:v", "h264_videotoolbox",
             "-b:v", "\(kbps)k",
