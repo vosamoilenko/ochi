@@ -17,6 +17,7 @@ actor HighlightEngine {
     private var context: JSContext?
     private var hljs: JSValue?
     private var didLoad = false
+    private var registeredLanguages: [String: Bool] = [:]
 
     func detect(_ source: String) -> CodeDetection? {
         guard let hljs = engine() else { return nil }
@@ -106,47 +107,65 @@ actor HighlightEngine {
 
     /// `hljs.highlight` throws on an unknown grammar rather than falling back.
     private func isRegistered(_ language: String, in hljs: JSValue) -> Bool {
-        guard let result = hljs.invokeMethod("getLanguage", withArguments: [language])
-        else { return false }
-        return !result.isUndefined && !result.isNull
+        if let cached = registeredLanguages[language] { return cached }
+        guard let result = hljs.invokeMethod("getLanguage", withArguments: [language]) else {
+            registeredLanguages[language] = false
+            return false
+        }
+        let ok = !result.isUndefined && !result.isNull
+        registeredLanguages[language] = ok
+        return ok
     }
 
     // MARK: - HTML → spans
 
     static func spans(fromHighlightedHTML html: String) -> [CodeSpan] {
         var spans: [CodeSpan] = []
+        spans.reserveCapacity(min(2048, max(8, html.utf8.count / 24)))
         var stack: [CodeScope] = []
+        stack.reserveCapacity(8)
         var buffer = ""
+        buffer.reserveCapacity(128)
         var index = html.startIndex
+        var runStart = index
+
+        func appendSlice(_ from: String.Index, to: String.Index) {
+            guard from < to else { return }
+            buffer.append(contentsOf: html[from..<to])
+        }
 
         func flush() {
             guard !buffer.isEmpty else { return }
             let scope = stack.last ?? .plain
-            if var last = spans.last, last.scope == scope {
-                last.text += buffer
-                spans[spans.count - 1] = last
+            if !spans.isEmpty, spans[spans.count - 1].scope == scope {
+                spans[spans.count - 1].text.append(buffer)
             } else {
                 spans.append(CodeSpan(text: buffer, scope: scope))
             }
-            buffer = ""
+            buffer.removeAll(keepingCapacity: true)
         }
 
         while index < html.endIndex {
             let character = html[index]
             if character == "<" {
+                appendSlice(runStart, to: index)
                 guard let close = html[index...].firstIndex(of: ">") else {
                     buffer.append(contentsOf: html[index...])
+                    index = html.endIndex
+                    runStart = html.endIndex
                     break
                 }
-                let tag = String(html[html.index(after: index)..<close])
+                let tag = html[html.index(after: index)..<close]
                 flush()
-                if tag.hasPrefix("/") {
+                if tag.first == "/" {
                     if !stack.isEmpty { stack.removeLast() }
                 } else {
                     stack.append(scope(fromTag: tag))
                 }
                 index = html.index(after: close)
+                runStart = index
             } else if character == "&" {
+                appendSlice(runStart, to: index)
                 if let (decoded, next) = entity(in: html, from: index) {
                     buffer.append(decoded)
                     index = next
@@ -154,22 +173,35 @@ actor HighlightEngine {
                     buffer.append(character)
                     index = html.index(after: index)
                 }
+                runStart = index
             } else {
-                buffer.append(character)
                 index = html.index(after: index)
             }
         }
+        appendSlice(runStart, to: index)
         flush()
         return spans
     }
 
-    private static func scope(fromTag tag: String) -> CodeScope {
-        guard let range = tag.range(of: #"class="([^"]*)""#, options: .regularExpression)
-        else { return .plain }
-        let classes = tag[range].dropFirst(7).dropLast()
-        for name in classes.split(separator: " ") where name.hasPrefix("hljs-") {
-            let scope = CodeScope.named(String(name.dropFirst(5)))
-            if scope != .plain { return scope }
+    private static func scope(fromTag tag: Substring) -> CodeScope {
+        guard let classStart = tag.range(of: "class=\"") else { return .plain }
+        let rest = tag[classStart.upperBound...]
+        guard let closeQuote = rest.firstIndex(of: "\"") else { return .plain }
+        let classes = rest[..<closeQuote]
+        var cursor = classes.startIndex
+        while cursor < classes.endIndex {
+            while cursor < classes.endIndex, classes[cursor] == " " {
+                cursor = classes.index(after: cursor)
+            }
+            let wordStart = cursor
+            while cursor < classes.endIndex, classes[cursor] != " " {
+                cursor = classes.index(after: cursor)
+            }
+            let name = classes[wordStart..<cursor]
+            if name.hasPrefix("hljs-") {
+                let scope = CodeScope.named(String(name.dropFirst(5)))
+                if scope != .plain { return scope }
+            }
         }
         return .plain
     }

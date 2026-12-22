@@ -128,6 +128,11 @@ enum CodeHeuristic {
         strongSignal(line) || weakSignal(line)
     }
 
+    nonisolated(unsafe) private static let callOrSubscriptRegex = #/[A-Za-z_$][\w.$]*[(\[][^)\]]+[)\]]/#
+    nonisolated(unsafe) private static let yamlKeyRegex = #/^-?\s*(?:["']?[a-z_][\w.\-]*["']?)\s*:/#
+    nonisolated(unsafe) private static let assignmentRegex = #/^(?:[a-z_][\w.]*|[A-Z][A-Z0-9_]*)\s*=\s*\S/#
+    nonisolated(unsafe) private static let directiveRegex = #/^[A-Z][A-Z0-9_]+\s+\S/#
+
     /// No general keyword match: `for`, `if`, `return`, `from` and `select` also open English sentences.
     private static func strongSignal(_ line: String) -> Bool {
         if line.contains(where: braces.contains) { return true }
@@ -135,8 +140,9 @@ enum CodeHeuristic {
         if line.hasSuffix(";") { return true }
         if startsWith(commandKeywords, line) { return true }
         // `map()` alone is how people write about functions in English; require something inside the brackets.
-        if let range = line.range(of: #"[A-Za-z_$][\w.$]*[(\[][^)\]]+[)\]]"#, options: .regularExpression),
-           line.distance(from: range.lowerBound, to: range.upperBound) > 3 { return true }
+        if (line.contains("(") || line.contains("[")),
+           let match = line.firstMatch(of: callOrSubscriptRegex),
+           line.distance(from: match.range.lowerBound, to: match.range.upperBound) > 3 { return true }
         return false
     }
 
@@ -144,14 +150,14 @@ enum CodeHeuristic {
         if startsWith(keywords, line) { return true }
         // The key must start lowercase, `_` or a quote: capitalised labels (`Flour: 500g`) are a list, not config.
         // The bare-key form keeps YAML headers like `jobs:` scoring.
-        if line.range(of: #"^-?\s*(["']?[a-z_][\w.\-]*["']?)\s*:"#, options: .regularExpression) != nil {
+        if line.contains(":"), line.firstMatch(of: yamlKeyRegex) != nil {
             return true
         }
         // Same casing rule: `Width = 144` is a note, `database_url=...` is config.
-        if line.range(of: #"^([a-z_][\w.]*|[A-Z][A-Z0-9_]*)\s*=\s*\S"#, options: .regularExpression) != nil {
+        if line.contains("="), line.firstMatch(of: assignmentRegex) != nil {
             return true
         }
-        if line.range(of: #"^[A-Z][A-Z0-9_]+\s+\S"#, options: .regularExpression) != nil { return true }
+        if let first = line.first, first.isUppercase, line.firstMatch(of: directiveRegex) != nil { return true }
         if line.count <= 3, line.allSatisfy({ "})];,".contains($0) }) { return true }
         // `#` (Markdown heading, hashtag) and a bare `*` (Markdown bullet) are excluded on purpose.
         if line.hasPrefix("//") || line.hasPrefix("/*") || line.hasPrefix("*/")

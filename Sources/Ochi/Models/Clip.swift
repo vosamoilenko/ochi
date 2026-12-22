@@ -99,7 +99,18 @@ struct Clip: Identifiable, Equatable {
             if let needle = asciiBytes {
                 return Self.asciiContains(field, lowerNeedleUTF8: needle)
             }
-            return field.lowercased().contains(lowered)
+            // A non-ASCII needle cannot match a purely-ASCII haystack; skip pure-ASCII fields with zero allocations.
+            guard Self.hasNonASCIIByte(field) else { return false }
+            return field.range(of: lowered, options: .caseInsensitive) != nil
+        }
+
+        private static func hasNonASCIIByte(_ string: String) -> Bool {
+            let result: Bool? = string.utf8.withContiguousStorageIfAvailable { buf in
+                for b in buf where b >= 0x80 { return true }
+                return false
+            }
+            if let result { return result }
+            return string.utf8.contains { $0 >= 0x80 }
         }
 
         /// Zero-allocation case-folding UTF-8 byte scan for ASCII needles.
