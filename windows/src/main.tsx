@@ -8,6 +8,7 @@ import { DrawOverlay } from "./views/DrawOverlay";
 import { InputOverlay } from "./views/InputOverlay";
 import { RegionPicker } from "./views/RegionPicker";
 import { DictationPill } from "./views/DictationPill";
+import { WelcomeView } from "./views/WelcomeView";
 
 function AppRouter() {
   const params = new URLSearchParams(window.location.search);
@@ -26,6 +27,8 @@ function AppRouter() {
       return <RegionPicker />;
     case "pill":
       return <DictationPill />;
+    case "welcome":
+      return <WelcomeView />;
     case "settings":
     default:
       return <SettingsView initialTab={params.get("tab") ?? "general"} />;

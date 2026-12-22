@@ -246,6 +246,8 @@ pub struct AppSettings {
     pub glass_tint: String,
     #[serde(default = "default_glass_corner_radius")]
     pub glass_corner_radius: f32,
+    #[serde(default)]
+    pub has_seen_welcome: bool,
 }
 
 fn default_true() -> bool {
@@ -304,6 +306,7 @@ impl Default for AppSettings {
             glass_material: "clear".to_string(),
             glass_tint: "none".to_string(),
             glass_corner_radius: 22.0,
+            has_seen_welcome: false,
         }
     }
 }

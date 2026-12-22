@@ -68,18 +68,26 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
     func showWelcomeIfNeeded() {
         guard !preferences.hasSeenWelcome else { return }
-        welcome = makeWindow(
-            title: "Welcome",
-            autosaveName: nil,
-            content: WelcomeView(
-                openAccessibility: {
-                    Permissions.requestPastingTrust()
-                    Permissions.openAccessibilitySettings()
-                },
-                dismiss: { [weak self] in self?.dismissWelcome() }
+        showWelcome()
+    }
+
+    func showWelcome() {
+        if welcome == nil {
+            let window = makeWindow(
+                title: "Welcome",
+                autosaveName: nil,
+                content: WelcomeView(
+                    openAccessibility: {
+                        Permissions.requestPastingTrust()
+                        Permissions.openAccessibilitySettings()
+                    },
+                    dismiss: { [weak self] in self?.dismissWelcome() }
+                )
             )
-        )
-        welcome?.delegate = self
+            window.backgroundColor = .black
+            window.delegate = self
+            welcome = window
+        }
         present(welcome)
     }
 

@@ -419,6 +419,29 @@ fn get_hook_status(state: State<'_, Arc<AppState>>) -> HookStatusResponse {
     }
 }
 
+#[tauri::command]
+fn open_welcome_window(app: AppHandle) {
+    if let Some(win) = app.get_webview_window("welcome") {
+        let _ = win.emit("ochi://welcome-replay", ());
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+}
+
+#[tauri::command]
+fn close_welcome_window(app: AppHandle, state: State<'_, Arc<AppState>>) {
+    let cloned = {
+        let mut s = state.settings.lock().unwrap();
+        s.has_seen_welcome = true;
+        s.clone()
+    };
+    state.persist_settings(&cloned);
+    let _ = app.emit("ochi://settings-changed", cloned);
+    if let Some(win) = app.get_webview_window("welcome") {
+        let _ = win.hide();
+    }
+}
+
 fn setup_tray(app: &tauri::App, state: Arc<AppState>) -> tauri::Result<()> {
     let toggle_shelf = MenuItem::with_id(app, "toggle_shelf", "Toggle Clipboard Shelf", true, None::<&str>)?;
     let pause_capture = MenuItem::with_id(app, "pause_capture", "Pause Capturing", true, None::<&str>)?;
@@ -440,6 +463,7 @@ fn setup_tray(app: &tauri::App, state: Arc<AppState>) -> tauri::Result<()> {
     let overlay_sub = Submenu::with_items(app, "Input Overlay", true, &[&ov_off, &ov_rec, &ov_all])?;
 
     let dictate_item = MenuItem::with_id(app, "dictate", "Start/Stop Dictation (Ctrl×2)", true, None::<&str>)?;
+    let welcome_item = MenuItem::with_id(app, "welcome", "Quick Tour…", true, None::<&str>)?;
     let settings_item = MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, "quit", "Quit Ochi", true, None::<&str>)?;
 
@@ -453,6 +477,7 @@ fn setup_tray(app: &tauri::App, state: Arc<AppState>) -> tauri::Result<()> {
             &overlay_sub,
             &dictate_item,
             &PredefinedMenuItem::separator(app)?,
+            &welcome_item,
             &settings_item,
             &PredefinedMenuItem::separator(app)?,
             &quit_item,
@@ -499,6 +524,13 @@ fn setup_tray(app: &tauri::App, state: Arc<AppState>) -> tauri::Result<()> {
                 state.persist_settings(&cloned);
                 let _ = app.emit("ochi://settings-changed", cloned);
                 sync_surface_state(app, &state);
+            }
+            "welcome" => {
+                if let Some(win) = app.get_webview_window("welcome") {
+                    let _ = win.emit("ochi://welcome-replay", ());
+                    let _ = win.show();
+                    let _ = win.set_focus();
+                }
             }
             "settings" => {
                 if let Some(win) = app.get_webview_window("settings") {
@@ -633,6 +665,27 @@ pub fn run() {
                 });
             }
 
+            if let Some(welcome_win) = app.get_webview_window("welcome") {
+                let win_clone = welcome_win.clone();
+                let state_clone = Arc::clone(&state);
+                welcome_win.on_window_event(move |event| {
+                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                        api.prevent_close();
+                        let cloned = {
+                            let mut s = state_clone.settings.lock().unwrap();
+                            s.has_seen_welcome = true;
+                            s.clone()
+                        };
+                        state_clone.persist_settings(&cloned);
+                        let _ = win_clone.hide();
+                    }
+                });
+                if !settings.has_seen_welcome {
+                    let _ = welcome_win.show();
+                    let _ = welcome_win.set_focus();
+                }
+            }
+
             clipboard::start_clipboard_watcher(app.handle().clone(), Arc::clone(&state));
             hotkeys::start_global_input_thread(app.handle().clone(), Arc::clone(&state));
             start_eyes_and_overlay_ticker(app.handle().clone(), Arc::clone(&state));
@@ -653,6 +706,8 @@ pub fn run() {
             list_audio_input_devices,
             set_shelf_open,
             open_settings_window,
+            open_welcome_window,
+            close_welcome_window,
             close_draw_overlay,
             start_region_picker,
             complete_region_pick,

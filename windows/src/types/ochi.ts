@@ -84,6 +84,7 @@ export interface AppSettings {
   glassMaterial: "clear" | "regular" | "off";
   glassTint: "none" | "white" | "amber";
   glassCornerRadius: number;
+  hasSeenWelcome?: boolean;
 }
 
 export type EyeMood = "neutral" | "focused" | "recording" | "transcribing" | "sleepy" | "happy";
