@@ -295,13 +295,18 @@ struct TakeHUD: View {
                     .frame(width: 38, alignment: .leading)
                 Spacer()
                 if !controls {
-                    Text(live ? recorder.resolution : recorder.phase.rawValue)
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.9))
-                        .frame(minWidth: 35)
-                        .padding(.horizontal, 4)
-                        .frame(height: 16)
-                        .background(.white.opacity(0.15), in: RoundedRectangle(cornerRadius: 5))
+                    HStack(spacing: 4) {
+                        if recorder.phase == .finishing {
+                            ProgressView().controlSize(.mini).scaleEffect(0.75)
+                        }
+                        Text(live ? recorder.resolution : (recorder.phase == .finishing ? "Saving…" : recorder.phase.rawValue))
+                    }
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.9))
+                    .frame(minWidth: 35)
+                    .padding(.horizontal, 4)
+                    .frame(height: 16)
+                    .background(.white.opacity(0.15), in: RoundedRectangle(cornerRadius: 5))
                 }
             }
             .padding(.horizontal, 14)

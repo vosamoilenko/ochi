@@ -88,4 +88,34 @@ import Testing
         await model.addCapture(url)
         #expect(model.clips.count == 1)
     }
+
+    @Test func pendingRecordingShowsThumbnailThenSwapsToClipUsingPreCapturedThumbnail() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let blobs = try BlobStore(root: root)
+        let store = try ClipStore.inMemory()
+        let model = AppModel(store: store, blobs: blobs)
+
+        let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 80, pixelsHigh: 60,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        )!
+        let thumbPNG = try #require(rep.representation(using: .png, properties: [:]))
+        let pendingID = UUID()
+
+        model.beginPendingRecording(id: pendingID, thumbnailPNG: thumbPNG)
+        #expect(model.pendingRecordings.count == 1)
+        #expect(model.pendingRecordings.first?.id == pendingID)
+        #expect(model.pendingRecordings.first?.thumbnail != nil)
+
+        let url = try await movie(in: root)
+        await model.addRecording(url, pendingID: pendingID, thumbnailPNG: thumbPNG)
+
+        #expect(model.pendingRecordings.isEmpty)
+        let clip = try #require(model.clips.first)
+        let name = try #require(clip.blobFilename)
+        #expect(await blobs.thumbnailData(name) == thumbPNG)
+    }
 }

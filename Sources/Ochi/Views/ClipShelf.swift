@@ -48,10 +48,17 @@ struct ClipShelf: View {
     @State private var scrollMetrics = ShelfScrollMetrics()
     @State private var wheelTargetX: CGFloat?
 
+    private var visiblePendingRecordings: [AppModel.PendingRecording] {
+        guard model.state.searchQuery.isEmpty,
+              model.state.filter == .recent || model.state.filter == .files
+        else { return [] }
+        return model.pendingRecordings
+    }
+
     var body: some View {
         PerfProbe.shared.measure("ClipShelf.body") {
             Group {
-                if model.visibleClips.isEmpty {
+                if model.visibleClips.isEmpty && visiblePendingRecordings.isEmpty {
                     EmptyShelf(filter: model.state.filter)
                 } else {
                     let _ = PerfProbe.shared.end("launch.toFirstShelf")
@@ -168,6 +175,11 @@ struct ClipShelf: View {
 
     private var cards: some View {
         LazyHStack(spacing: shelf.cardGap) {
+            ForEach(visiblePendingRecordings) { pending in
+                PendingRecordingTile(pending: pending, shelf: shelf)
+                    .id(pending.id)
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
+            }
             ForEach(Array(model.visibleClips.enumerated()), id: \.element.id) { index, clip in
                 tile(clip)
                     .id(clip.id)
@@ -258,6 +270,86 @@ private struct ShelfWheelBridge: NSViewRepresentable {
                 self.monitor = nil
             }
         }
+    }
+}
+
+private struct PendingRecordingTile: View {
+    let pending: AppModel.PendingRecording
+    let shelf: ShelfSettings
+
+    private var cardShape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: shelf.cardRadius, style: .continuous)
+    }
+
+    private var frameShape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: shelf.frameRadius, style: .continuous)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ZStack {
+                Token.Palette.slateSink
+                if let image = pending.thumbnail {
+                    Image(nsImage: image)
+                        .resizable()
+                        .aspectRatio(contentMode: shelf.imageContentMode)
+                        .opacity(0.65)
+                }
+            }
+            .frame(width: shelf.cardWidth, height: shelf.cardHeight)
+            .clipShape(cardShape)
+            .overlay(alignment: .bottom) {
+                if shelf.imageScrimHeight > 0 {
+                    Token.Palette.tileScrim.frame(height: shelf.imageScrimHeight)
+                }
+            }
+            .overlay {
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .controlSize(.small)
+                        .scaleEffect(0.75)
+                    Text("Processing…")
+                        .font(shelf.metaFont)
+                        .foregroundStyle(Token.Palette.boneWhite)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(.black.opacity(0.62), in: Capsule(style: .continuous))
+            }
+            .overlay(alignment: .bottomLeading) {
+                if !shelf.footerOnMat { footer }
+            }
+
+            if shelf.footerOnMat {
+                footer.frame(
+                    maxWidth: .infinity,
+                    minHeight: shelf.footerBandHeight,
+                    alignment: .leading
+                )
+            }
+        }
+        .padding(shelf.frameInset)
+        .background(shelf.frameFill, in: frameShape)
+        .overlay {
+            (shelf.isFrameEnabled ? frameShape : cardShape)
+                .strokeBorder(Token.Palette.hairlineHover, lineWidth: 1)
+        }
+        .accessibilityLabel("Processing recording")
+    }
+
+    private var footer: some View {
+        HStack(spacing: Token.Metric.base + 2) {
+            Image(systemName: "video.fill")
+                .font(.system(size: max(9, shelf.footerIconSize - 2), weight: .semibold))
+                .foregroundStyle(Token.Palette.amberPin)
+            Text("Saving…")
+                .font(shelf.metaFont)
+                .foregroundStyle(shelf.footerOnMat ? shelf.frameContrast : Token.Palette.boneWhite)
+        }
+        .lineLimit(1)
+        .padding(.horizontal, shelf.footerOnMat ? Token.Metric.base : shelf.contentInset)
+        .padding(.bottom, shelf.footerOnMat ? 0 : shelf.contentInset)
+        .frame(width: shelf.cardWidth, alignment: .leading)
     }
 }
 
