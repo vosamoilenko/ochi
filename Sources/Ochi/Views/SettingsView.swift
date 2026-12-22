@@ -373,6 +373,17 @@ struct SettingsView: View {
                 RowDivider()
 
                 SettingsRow(
+                    label: "Allow CLI write commands",
+                    detail: "Permits nclip push, paste, rm and star over the local socket. Off keeps access strictly read-only."
+                ) {
+                    Toggle("", isOn: $preferences.cliWriteEnabled)
+                        .labelsHidden()
+                        .toggleStyle(NotchSwitchStyle())
+                }
+
+                RowDivider()
+
+                SettingsRow(
                     label: "Connect an agent",
                     detail: "Copy the command and run it once in Terminal."
                 ) {

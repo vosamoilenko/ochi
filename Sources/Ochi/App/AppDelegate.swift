@@ -420,8 +420,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return .error(WireError(code: .refused, message: "the shelf is not available"))
         }
         var hits: [SearchIndex.Hit] = []
-        if case .search(let query, _) = request { hits = await model.meaning?.hits(for: query) ?? [] }
-        return NClipCommands.answer(request, model: model, hits: hits)
+        if case .search(let query, _, _) = request { hits = await model.meaning?.hits(for: query) ?? [] }
+        let allowMutations = Preferences.shared.cliWriteEnabled
+        return await NClipCommands.answerAsync(
+            request,
+            model: model,
+            hits: hits,
+            allowMutations: allowMutations
+        )
     }
 
     private func drain(for key: String) -> RefinementDrain? {

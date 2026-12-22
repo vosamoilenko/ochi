@@ -143,6 +143,10 @@ func report(_ response: WireResponse, command: Command) -> ExitCode {
     case .clip(let clip):
         Output.line(Output.table([clip]))
         return .ok
+    case .media(let media):
+        if let text = media.text { Output.write(text) }
+        else if let path = media.filePath { Output.write(path) }
+        return .ok
     case .ok:
         return .ok
     case .error(let error):
@@ -161,7 +165,7 @@ func follow(_ client: Client, json: Bool) -> ExitCode {
         case .error(let error):
             Output.error(error.message)
             return ExitCode(error)
-        case .clips, .text, .ok:
+        case .clips, .text, .media, .ok:
             continue
         }
     }

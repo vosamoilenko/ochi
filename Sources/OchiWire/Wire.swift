@@ -14,23 +14,58 @@ public enum WireVersion {
     /// **9**: todo and project verbs removed.
     /// **10**: `emote`, `look`, `agent` and `tint` removed.
     /// **11**: `fetch` joined `WireRequest`.
-    public static let current = 11
+    /// **12**: `list` and `search` gained optional `WireClipFilter`; `fetchMedia` and `media` joined for multimodal clips.
+    public static let current = 12
 }
 
 // MARK: - Requests
 
+public struct WireClipFilter: Codable, Sendable, Equatable {
+    public var kind: String?
+    public var since: Date?
+    public var sourceBundleID: String?
+    public var offset: Int?
+    public var excludeVaulted: Bool
+
+    public init(
+        kind: String? = nil,
+        since: Date? = nil,
+        sourceBundleID: String? = nil,
+        offset: Int? = nil,
+        excludeVaulted: Bool = false
+    ) {
+        self.kind = kind
+        self.since = since
+        self.sourceBundleID = sourceBundleID
+        self.offset = offset
+        self.excludeVaulted = excludeVaulted
+    }
+}
+
 public enum WireRequest: Codable, Sendable, Equatable {
-    case list(limit: Int)
+    case list(limit: Int, filter: WireClipFilter? = nil)
     case get(index: Int, reveal: Bool)
     /// By id, not position: positions move whenever something is copied.
     case fetch(id: String)
+    /// Full clip payload including optional image bytes for multimodal clients (e.g. `ochi mcp`).
+    case fetchMedia(id: String, includeImage: Bool = false)
     case push(text: String)
     case paste(index: Int)
-    case search(query: String, limit: Int)
+    case search(query: String, limit: Int, filter: WireClipFilter? = nil)
     case remove(index: Int)
     case star(index: Int, on: Bool?)
     case ping
     case watch
+
+    /// True when the request cannot mutate history, settings, or the pasteboard.
+    public var isReadOnly: Bool {
+        switch self {
+        case .ping, .list, .get, .fetch, .fetchMedia, .search, .watch:
+            true
+        case .push, .paste, .remove, .star:
+            false
+        }
+    }
 
     public struct Envelope: Codable, Sendable, Equatable {
         public var version: Int
@@ -45,10 +80,42 @@ public enum WireRequest: Codable, Sendable, Equatable {
 
 // MARK: - Responses
 
+public struct WireClipMedia: Codable, Sendable, Equatable {
+    public var id: String
+    public var kind: String
+    public var createdAt: Date
+    public var sourceBundleID: String
+    public var text: String?
+    public var filePath: String?
+    public var imageData: Data?
+    public var imageMimeType: String?
+
+    public init(
+        id: String,
+        kind: String,
+        createdAt: Date,
+        sourceBundleID: String,
+        text: String? = nil,
+        filePath: String? = nil,
+        imageData: Data? = nil,
+        imageMimeType: String? = nil
+    ) {
+        self.id = id
+        self.kind = kind
+        self.createdAt = createdAt
+        self.sourceBundleID = sourceBundleID
+        self.text = text
+        self.filePath = filePath
+        self.imageData = imageData
+        self.imageMimeType = imageMimeType
+    }
+}
+
 public enum WireResponse: Codable, Sendable, Equatable {
     case clips([WireClip])
     case text(String)
     case clip(WireClip)
+    case media(WireClipMedia)
     case ok
     case error(WireError)
 

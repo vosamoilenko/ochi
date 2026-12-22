@@ -7,6 +7,23 @@ import UniformTypeIdentifiers
 /// `CGImageSourceCreateThumbnailAtIndex` decodes straight to the target size; `NSImage(data:)` would allocate the full bitmap first.
 enum Thumbnailer {
     static func png(from data: Data, maxPixel: Int) -> Data? {
+        guard let thumbnail = scaledImage(from: data, maxPixel: maxPixel) else { return nil }
+        return pngData(from: thumbnail)
+    }
+
+    static func jpeg(from data: Data, maxPixel: Int, quality: Double = 0.8) -> Data? {
+        guard let thumbnail = scaledImage(from: data, maxPixel: maxPixel) else { return nil }
+        let output = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(
+            output, UTType.jpeg.identifier as CFString, 1, nil
+        ) else { return nil }
+        let options: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: quality]
+        CGImageDestinationAddImage(destination, thumbnail, options as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return output as Data
+    }
+
+    private static func scaledImage(from data: Data, maxPixel: Int) -> CGImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -14,9 +31,7 @@ enum Thumbnailer {
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceThumbnailMaxPixelSize: maxPixel
         ]
-        guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
-        else { return nil }
-        return pngData(from: thumbnail)
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
 
     /// A moment in, not the first frame: a recording often opens on the picker still fading out.
