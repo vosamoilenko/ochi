@@ -13,6 +13,7 @@ final class AppModel {
             guard state.filter != oldValue.filter || state.searchQuery != oldValue.searchQuery
             else { return }
             refreshVisibleClips()
+            if state.searchQuery != oldValue.searchQuery { searchByMeaning(state.searchQuery) }
         }
     }
 
@@ -55,7 +56,10 @@ final class AppModel {
     }
 
     private(set) var clips: [Clip] {
-        didSet { refreshVisibleClips() }
+        didSet {
+            refreshVisibleClips()
+            meaning?.clipsChanged(clips)
+        }
     }
 
     var flashingClipIDs: Set<UUID> = []
@@ -140,7 +144,8 @@ final class AppModel {
         // `clips` is maintained sorted descending by `createdAt`, so filtering preserves order with no O(N log N) re-sort.
         let filter = state.filter
         if let needle = Clip.SearchNeedle(state.searchQuery) {
-            visibleClips = clips.filter { filter.matches($0) && $0.matchesSearch(needle) }
+            let literal = clips.filter { filter.matches($0) && $0.matchesSearch(needle) }
+            visibleClips = literal + relatedClips(excluding: literal, filter: filter)
         } else if filter == .recent {
             visibleClips = clips
         } else {
@@ -152,6 +157,38 @@ final class AppModel {
         if let id = externalEditClipID, !clips.contains(where: { $0.id == id }) {
             endExternalEdit()
         }
+    }
+
+    // MARK: Search by meaning
+
+    @ObservationIgnored var meaning: MeaningSearch?
+    @ObservationIgnored private var meaningTask: Task<Void, Never>?
+    @ObservationIgnored private var meaningHits: (query: String, hits: [SearchIndex.Hit]) = ("", [])
+
+    /// Word matches show at once; related clips join after them when the model answers, so nothing moves under the cursor.
+    private func searchByMeaning(_ query: String) {
+        meaningTask?.cancel()
+        guard let meaning, !query.isEmpty else { return }
+        meaningTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled else { return }
+            let hits = await meaning.hits(for: query)
+            guard !Task.isCancelled, let self, state.searchQuery == query, !hits.isEmpty else { return }
+            meaningHits = (query, hits)
+            refreshVisibleClips()
+            realignSelection()
+        }
+    }
+
+    func settleMeaningSearch() async {
+        await meaningTask?.value
+    }
+
+    private func relatedClips(excluding literal: [Clip], filter: ClipFilter) -> [Clip] {
+        guard meaningHits.query == state.searchQuery, !meaningHits.hits.isEmpty else { return [] }
+        let byID = Dictionary(uniqueKeysWithValues: clips.lazy.filter(filter.matches).map { ($0.id, $0) })
+        let hits = meaningHits.hits.filter { byID[$0.id] != nil }
+        return MeaningSearch.related(hits, excluding: Set(literal.map(\.id))).compactMap { byID[$0] }
     }
 
     var newestClip: Clip? {

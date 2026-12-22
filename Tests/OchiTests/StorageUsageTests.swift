@@ -52,6 +52,20 @@ struct StorageUsageTests {
         #expect(StorageUsage.measure(root: missing) == .zero)
     }
 
+    @Test("The search model and its vectors count as search, not database")
+    func searchBucket() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        try write(8_192, to: root.appending(path: "\(SearchModel.folderName)/vocabulary.bin"))
+        try write(4_096, to: root.appending(path: SearchIndex.fileName))
+
+        let usage = StorageUsage.measure(root: root)
+        #expect(usage.search == allocatedSizeOfEverything(under: root))
+        #expect(usage.database == 0)
+        #expect(usage.total == usage.search)
+    }
+
     @Test("Unfinished captures count as captures, not database")
     func captureBucket() throws {
         let root = try makeRoot()

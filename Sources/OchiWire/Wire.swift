@@ -13,7 +13,8 @@ public enum WireVersion {
     /// **8**: `todoList` gained an optional kind filter.
     /// **9**: todo and project verbs removed.
     /// **10**: `emote`, `look`, `agent` and `tint` removed.
-    public static let current = 10
+    /// **11**: `fetch` joined `WireRequest`.
+    public static let current = 11
 }
 
 // MARK: - Requests
@@ -21,6 +22,8 @@ public enum WireVersion {
 public enum WireRequest: Codable, Sendable, Equatable {
     case list(limit: Int)
     case get(index: Int, reveal: Bool)
+    /// By id, not position: positions move whenever something is copied.
+    case fetch(id: String)
     case push(text: String)
     case paste(index: Int)
     case search(query: String, limit: Int)

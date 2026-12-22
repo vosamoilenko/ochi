@@ -17,6 +17,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private let vaultCount: () async -> Int?
     private let eraseVault: () async -> Void
     private let studio: CaptureStudio?
+    private let meaning: MeaningSearch?
     private let navigation = SettingsNavigation()
 
     private var settings: NSWindow?
@@ -29,9 +30,11 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         wipeStorage: @escaping () async -> Void = {},
         vaultCount: @escaping () async -> Int? = { nil },
         eraseVault: @escaping () async -> Void = {},
+        meaning: MeaningSearch? = nil,
         studio: CaptureStudio? = nil
     ) {
         self.studio = studio
+        self.meaning = meaning
         self.storageUsage = storageUsage
         self.wipeStorage = wipeStorage
         self.vaultCount = vaultCount
@@ -57,6 +60,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
                     wipeStorage: wipeStorage,
                     vaultCount: vaultCount,
                     eraseVault: eraseVault,
+                    meaning: meaning,
                     studio: studio
                 )
             )

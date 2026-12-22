@@ -70,6 +70,10 @@ final class Preferences {
 
     var cliEnabled: Bool { didSet { write(oldValue, cliEnabled, Key.cliEnabled) } }
 
+    var meaningSearchEnabled: Bool {
+        didSet { write(oldValue, meaningSearchEnabled, Key.meaningSearch) }
+    }
+
     var vaultExpiryHours: Int {
         didSet {
             let clamped = Self.clampVaultExpiry(vaultExpiryHours)
@@ -319,6 +323,7 @@ final class Preferences {
             Key.launchAtLogin: false,
             Key.debugPanel: false,
             Key.cliEnabled: false,
+            Key.meaningSearch: false,
             Key.vaultExpiry: Self.defaultVaultExpiryHours,
             Key.requiresAuthToReveal: false,
             Key.bitwardenEnabled: false
@@ -337,6 +342,7 @@ final class Preferences {
         )
         isDebugPanelEnabled = defaults.bool(forKey: Key.debugPanel)
         cliEnabled = defaults.bool(forKey: Key.cliEnabled)
+        meaningSearchEnabled = defaults.bool(forKey: Key.meaningSearch)
         vaultExpiryHours = Self.clampVaultExpiry(defaults.integer(forKey: Key.vaultExpiry))
         requiresAuthToReveal = defaults.bool(forKey: Key.requiresAuthToReveal)
         bitwardenEnabled = defaults.bool(forKey: Key.bitwardenEnabled)
@@ -416,6 +422,7 @@ final class Preferences {
         static let colorFormat = "colorFormat"
         static let debugPanel = "debugPanelEnabled"
         static let cliEnabled = "cliEnabled"
+        static let meaningSearch = "meaningSearchEnabled"
         static let vaultExpiry = "vaultExpiryHours"
         static let requiresAuthToReveal = RevealState.requiresAuthDefaultsKey
         static let bitwardenEnabled = "bitwardenEnabled"

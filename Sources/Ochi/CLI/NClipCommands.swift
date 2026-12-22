@@ -8,6 +8,7 @@ enum NClipCommands {
     static func answer(
         _ request: WireRequest,
         model: AppModel,
+        hits: [SearchIndex.Hit] = [],
         preferences: Preferences = .shared
     ) -> WireResponse {
         switch request {
@@ -19,27 +20,29 @@ enum NClipCommands {
 
         case .search(let query, let limit):
             let needle = Clip.SearchNeedle(query)
-            return .clips(wireClips(model.clips, limit: limit) { clip in
+            let literal = wireClips(model.clips, limit: limit) { clip in
                 needle.map(clip.matchesSearch) ?? true
-            })
+            }
+            guard needle != nil, literal.count < limit else { return .clips(literal) }
+            let ids = MeaningSearch.related(hits, excluding: Set(literal.compactMap { UUID(uuidString: $0.id) }))
+            let related = wireClips(model.clips, limit: maxLimit) { ids.contains($0.id) }
+                .sorted { a, b in
+                    let rank = { (clip: WireClip) in ids.firstIndex { $0.uuidString == clip.id } ?? ids.count }
+                    return rank(a) < rank(b)
+                }
+            return .clips(Array((literal + related).prefix(limit)))
 
         case .get(let index, let reveal):
+            _ = reveal
+            _ = preferences
             guard let clip = clip(at: index, in: model) else { return .noSuchClip(index) }
-            guard let payload = payload(of: clip, model: model) else {
-                return .refused("that clip has nothing a terminal can print")
+            return print(clip, named: "clip \(index)", model: model)
+
+        case .fetch(let id):
+            guard let clip = model.clips.first(where: { $0.id.uuidString == id }) else {
+                return .error(WireError(code: .noSuchClip, message: "no clip with that id"))
             }
-            // A vaulted clip is refused regardless of `--reveal` and the preference.
-            if clip.isVaulted {
-                _ = reveal
-                _ = preferences
-                return .error(
-                    WireError(
-                        code: .secretWithheld,
-                        message: "clip \(index) is in the vault — the CLI will not print it"
-                    )
-                )
-            }
-            return .text(payload)
+            return print(clip, named: "that clip", model: model)
 
         case .push(let text):
             let trimmed = text
@@ -115,6 +118,17 @@ enum NClipCommands {
         let ordered = model.clips.sorted { $0.createdAt > $1.createdAt }
         guard index >= 1, index <= ordered.count else { return nil }
         return ordered[index - 1]
+    }
+
+    private static func print(_ clip: Clip, named name: String, model: AppModel) -> WireResponse {
+        // Refused regardless of `--reveal` and the preference.
+        guard !clip.isVaulted else {
+            return .error(
+                WireError(code: .secretWithheld, message: "\(name) is in the vault — the CLI will not print it")
+            )
+        }
+        return payload(of: clip, model: model).map(WireResponse.text)
+            ?? .refused("that clip has nothing a terminal can print")
     }
 
     private static func previewText(of clip: Clip) -> String {

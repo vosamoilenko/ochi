@@ -73,6 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             wipeStorage: { [weak model] in await model?.wipeAllData() },
             vaultCount: { [weak model] in await model?.vaultItemCount() ?? nil },
             eraseVault: { [weak model] in await model?.eraseVault() },
+            meaning: model.meaning,
             studio: studio
         )
         model.openSettings = { [weak settings] in settings?.showSettings() }
@@ -172,6 +173,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         applyTranscriptionPreferences()
         applyRetentionPreferences()
         applyCLIPreference()
+        applyMeaningSearchPreference()
         applyInputOverlayPreferences()
     }
 
@@ -255,6 +257,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private func applyMeaningSearchPreference() {
+        model.meaning?.setEnabled(preferences.meaningSearchEnabled)
+    }
+
     private func applyInputOverlayPreferences() {
         let settings = preferences.inputOverlay
         inputOverlay?.update(settings: settings)
@@ -285,6 +291,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         observe({ [preferences] in
             _ = preferences.cliEnabled
         }, apply: { $0.applyCLIPreference() })
+        observe({ [preferences] in
+            _ = preferences.meaningSearchEnabled
+        }, apply: { $0.applyMeaningSearchPreference() })
         observe({ [preferences] in
             _ = preferences.inputOverlay
         }, apply: { $0.applyInputOverlayPreferences() })
@@ -342,6 +351,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         model.attach(paste: paste)
 
+        model.meaning = (try? ClipStore.supportDirectory()).map(MeaningSearch.init(root:))
+
         let refiners = ClipTypes.refiners(blobs: blobs, code: preferences.code)
         let drains = refiners.map { refiner in
             RefinementDrain(refiner: refiner, store: store) { [weak model] in
@@ -352,14 +363,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         model.kickRefiners = { for drain in drains { await drain.kick() } }
 
         let nclip = NClipServer { [weak model] request in
-            await MainActor.run {
-                guard let model else {
-                    return WireResponse.error(
-                        WireError(code: .refused, message: "the shelf is not available")
-                    )
-                }
-                return NClipCommands.answer(request, model: model)
-            }
+            await Self.answer(request, model: model)
         }
         self.nclip = nclip
 
@@ -409,6 +413,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             await service.start()
         }
         return model
+    }
+
+    private static func answer(_ request: WireRequest, model: AppModel?) async -> WireResponse {
+        guard let model else {
+            return .error(WireError(code: .refused, message: "the shelf is not available"))
+        }
+        var hits: [SearchIndex.Hit] = []
+        if case .search(let query, _) = request { hits = await model.meaning?.hits(for: query) ?? [] }
+        return NClipCommands.answer(request, model: model, hits: hits)
     }
 
     private func drain(for key: String) -> RefinementDrain? {

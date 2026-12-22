@@ -28,7 +28,7 @@ import Testing
     }
 
     @Test func removingTheFaceVerbsIsWireTen() {
-        #expect(WireVersion.current == 10)
+        #expect(WireVersion.current == 11)
     }
 
     @Test func aPayloadWithNewlinesStaysOneLine() throws {
@@ -99,7 +99,7 @@ import Testing
     }
 
     @Test func theSocketFollowsTheStoreDirectory() {
-        #expect(WirePaths.socketURL().lastPathComponent == "OchiCLI.sock")
+        #expect(WirePaths.socketURL().lastPathComponent == "nclip.sock")
         #expect(WirePaths.socketURL().deletingLastPathComponent() == WirePaths.directory())
     }
 }
