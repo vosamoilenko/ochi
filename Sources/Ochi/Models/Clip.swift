@@ -82,16 +82,28 @@ struct Clip: Identifiable, Equatable {
 
     var isMissing: Bool = false
 
-    struct SearchNeedle: Sendable {
+    /// Class-backed so passing `needle` across 10k–50k clips fits in a single register without
+    /// spilling past Swift's 3-word register ABI when holding both `lowered` and `asciiPrefilter`.
+    final class SearchNeedle: Sendable {
         let lowered: String
         let asciiBytes: [UInt8]?
+        /// Longest contiguous run of ASCII bytes inside a non-ASCII query that cannot fold from any non-ASCII scalar
+        /// (everything `< 0x80` except `'k'` -> `U+212A` and `'s'` -> `U+017F`). Lets non-ASCII queries reject
+        /// non-matching haystacks (including ones containing unrelated punctuation like `—`) without invoking `NSString`.
+        let asciiPrefilter: [UInt8]?
 
         init?(_ query: String) {
             let trimmed = query.trimmingCharacters(in: .whitespaces)
             guard !trimmed.isEmpty else { return nil }
             let lowered = trimmed.lowercased()
             self.lowered = lowered
-            self.asciiBytes = lowered.utf8.allSatisfy { $0 < 0x80 } ? Array(lowered.utf8) : nil
+            if lowered.utf8.allSatisfy({ $0 < 0x80 }) {
+                self.asciiBytes = Array(lowered.utf8)
+                self.asciiPrefilter = nil
+            } else {
+                self.asciiBytes = nil
+                self.asciiPrefilter = Self.longestSafeASCIIRun(in: lowered)
+            }
         }
 
         func matches(_ field: String?) -> Bool {
@@ -99,9 +111,28 @@ struct Clip: Identifiable, Equatable {
             if let needle = asciiBytes {
                 return Self.asciiContains(field, lowerNeedleUTF8: needle)
             }
+            if let prefilter = asciiPrefilter, !Self.asciiContains(field, lowerNeedleUTF8: prefilter) {
+                return false
+            }
             // A non-ASCII needle cannot match a purely-ASCII haystack; skip pure-ASCII fields with zero allocations.
             guard Self.hasNonASCIIByte(field) else { return false }
             return field.range(of: lowered, options: .caseInsensitive) != nil
+        }
+
+        private static func longestSafeASCIIRun(in lowered: String) -> [UInt8]? {
+            var best: [UInt8] = []
+            var current: [UInt8] = []
+            for b in lowered.utf8 {
+                // Exclude `'k'` (0x6B, Kelvin U+212A) and `'s'` (0x73, long s U+017F) so simple case folding stays exact.
+                if b < 0x80 && b != 0x6B && b != 0x73 {
+                    current.append(b)
+                } else {
+                    if current.count > best.count { best = current }
+                    current.removeAll(keepingCapacity: true)
+                }
+            }
+            if current.count > best.count { best = current }
+            return best.count >= 2 ? best : nil
         }
 
         private static func hasNonASCIIByte(_ string: String) -> Bool {
@@ -152,7 +183,7 @@ struct Clip: Identifiable, Equatable {
         return matchesSearch(needle)
     }
 
-    func matchesSearch(_ needle: SearchNeedle) -> Bool {
+    func matchesSearch(_ needle: borrowing SearchNeedle) -> Bool {
         needle.matches(text)
             || needle.matches(imageText)
             || needle.matches(colorHex)

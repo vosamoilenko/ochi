@@ -136,14 +136,44 @@ actor ClipStore {
         blockedBy: [String],
         limit: Int
     ) throws -> [ClipRecord] {
-        // An array, not a `Set`: `#Predicate` lowers `Array.contains` to an `IN` clause and cannot handle a set.
-        let raw = kinds.map(\.rawValue)
         let since = pendingSince[key] ?? .distantPast
-        let descriptor = FetchDescriptor<ClipItem>(
-            predicate: #Predicate { raw.contains($0.kindRaw) && $0.lastCopiedAt >= since },
-            sortBy: [SortDescriptor(\.lastCopiedAt, order: .reverse)]
-        )
         return try PerfProbe.shared.measure("store.pending") {
+            if let cached = recordCache {
+                let ordered: [ClipRecord]
+                if let existing = orderedRecords {
+                    ordered = existing
+                } else {
+                    let sorted = cached.values.sorted { $0.lastCopiedAt > $1.lastCopiedAt }
+                    orderedRecords = sorted
+                    ordered = sorted
+                }
+                var firstMatchingDate: Date?
+                var oldestUnstampedDate: Date?
+                var eligible: [ClipRecord] = []
+                eligible.reserveCapacity(min(limit, 32))
+                for record in ordered {
+                    if record.lastCopiedAt < since { break }
+                    guard kinds.contains(record.kind) else { continue }
+                    if firstMatchingDate == nil { firstMatchingDate = record.lastCopiedAt }
+                    if record.refinedAt[key] == nil {
+                        oldestUnstampedDate = record.lastCopiedAt
+                    }
+                    if eligible.count < limit, record.isEligible(for: key, kinds: kinds, blockedBy: blockedBy) {
+                        eligible.append(record)
+                    }
+                }
+                if let next = oldestUnstampedDate ?? firstMatchingDate {
+                    pendingSince[key] = next
+                }
+                return eligible
+            }
+
+            // An array, not a `Set`: `#Predicate` lowers `Array.contains` to an `IN` clause and cannot handle a set.
+            let raw = kinds.map(\.rawValue)
+            let descriptor = FetchDescriptor<ClipItem>(
+                predicate: #Predicate { raw.contains($0.kindRaw) && $0.lastCopiedAt >= since },
+                sortBy: [SortDescriptor(\.lastCopiedAt, order: .reverse)]
+            )
             let items = try modelContext.fetch(descriptor)
             // Unstamped, not eligible: a row still blocked by another refiner has to stay in range.
             let oldestUnstamped = items.last { $0.refinedAt[key] == nil }
@@ -258,6 +288,9 @@ actor ClipStore {
     }
 
     func vaultRef(for id: UUID) throws -> String? {
+        if let cached = recordCache {
+            return cached[id]?.vaultRef
+        }
         var descriptor = FetchDescriptor<ClipItem>(predicate: #Predicate { $0.identifier == id })
         descriptor.fetchLimit = 1
         descriptor.propertiesToFetch = [\.vaultRef]
@@ -265,6 +298,9 @@ actor ClipStore {
     }
 
     func imageText(for id: UUID) throws -> String? {
+        if let cached = recordCache {
+            return cached[id]?.imageText
+        }
         guard let item = try item(id) else { return nil }
         return ClipRecord(item).imageText
     }
@@ -714,6 +750,12 @@ extension ClipStore {
 }
 
 private extension ClipItem {
+    func isEligible(for key: String, kinds: Set<ClipKind>, blockedBy: [String]) -> Bool {
+        kinds.contains(kind) && refinedAt[key] == nil && blockedBy.allSatisfy { refinedAt[$0] != nil }
+    }
+}
+
+private extension ClipRecord {
     func isEligible(for key: String, kinds: Set<ClipKind>, blockedBy: [String]) -> Bool {
         kinds.contains(kind) && refinedAt[key] == nil && blockedBy.allSatisfy { refinedAt[$0] != nil }
     }
