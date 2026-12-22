@@ -83,6 +83,7 @@ export interface AppSettings {
   shelfCodeTheme: "muted" | "vivid" | "mono";
   glassMaterial: "clear" | "regular" | "off";
   glassTint: "none" | "white" | "amber";
+  glassCornerRadius: number;
 }
 
 export type EyeMood = "neutral" | "focused" | "recording" | "transcribing" | "sleepy" | "happy";

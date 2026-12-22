@@ -244,6 +244,8 @@ pub struct AppSettings {
     pub glass_material: String,
     #[serde(default = "default_glass_tint")]
     pub glass_tint: String,
+    #[serde(default = "default_glass_corner_radius")]
+    pub glass_corner_radius: f32,
 }
 
 fn default_true() -> bool {
@@ -266,6 +268,9 @@ fn default_glass_material() -> String {
 }
 fn default_glass_tint() -> String {
     "none".to_string()
+}
+fn default_glass_corner_radius() -> f32 {
+    22.0
 }
 
 impl Default for AppSettings {
@@ -298,6 +303,7 @@ impl Default for AppSettings {
             shelf_code_theme: "muted".to_string(),
             glass_material: "clear".to_string(),
             glass_tint: "none".to_string(),
+            glass_corner_radius: 22.0,
         }
     }
 }

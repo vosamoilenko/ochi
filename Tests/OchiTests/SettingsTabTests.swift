@@ -36,6 +36,35 @@ import Testing
         #expect(reloaded.eyes == prefs.eyes)
     }
 
+    @Test func appearanceSurfacesAndPresetsRoundTrip() {
+        #expect(AppearanceSurface.allCases == [.eyes, .shelf, .glass, .dictation])
+        for surface in AppearanceSurface.allCases {
+            #expect(!surface.label.isEmpty)
+            #expect(!surface.hint.isEmpty)
+        }
+
+        let suite = "com.ochi.tests.presets-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let prefs = Preferences(defaults: defaults)
+        #expect(AppearancePreset.matching(prefs) == .original)
+
+        AppearancePreset.quiet.apply(to: prefs)
+        #expect(AppearancePreset.matching(prefs) == .quiet)
+
+        AppearancePreset.sunset.apply(to: prefs)
+        #expect(AppearancePreset.matching(prefs) == .sunset)
+        #expect(prefs.eyes.wingSide == .both)
+        #expect(prefs.glass.tint == .amber)
+
+        prefs.shelf.cardScale = 0.77
+        #expect(AppearancePreset.matching(prefs) == nil)
+
+        AppearancePreset.original.apply(to: prefs)
+        #expect(AppearancePreset.matching(prefs) == .original)
+    }
+
     @Test func everyChordHasExactlyOneRow() {
         let chords = SettingsView.ShortcutRow.all.map(\.chord)
         #expect(chords.count == Chord.allCases.count)

@@ -132,6 +132,9 @@ struct SettingsView: View {
     @State private var isVaultEraseArmed = false
     @State private var dictationDevices: [AudioObjects.InputDevice] = []
     @State private var recordingMicDevices: [AVCaptureDevice] = []
+    @State private var appearanceSurface: AppearanceSurface = .eyes
+    @State private var showGlassFineControls = false
+    @State private var showDictationFineControls = false
 
     var body: some View {
         SettingsShell {
@@ -144,6 +147,11 @@ struct SettingsView: View {
         } head: {
             if navigation.tab == .shortcuts {
                 keyboard
+            } else if navigation.tab == .appearance {
+                AppearanceFocusHead(
+                    preferences: preferences,
+                    surface: $appearanceSurface
+                )
             }
         } content: {
             VStack(alignment: .leading, spacing: Token.Metric.settingsGroupGap) {
@@ -156,11 +164,7 @@ struct SettingsView: View {
                     storage
                     about
                 case .appearance:
-                    appearanceEyes
-                    appearanceShelf
-                    appearanceGlass
-                    appearanceDictationIndicator
-                    appearanceReset
+                    appearanceContent
                 case .shortcuts:
                     if secureInputActive {
                         secureInputWarning
@@ -530,6 +534,26 @@ struct SettingsView: View {
 
     // MARK: Appearance
 
+    private var appearanceContent: some View {
+        VStack(alignment: .leading, spacing: Token.Metric.base * 3) {
+            switch appearanceSurface {
+            case .eyes:
+                appearanceEyes
+            case .shelf:
+                appearanceShelf
+            case .glass:
+                appearanceGlass
+            case .dictation:
+                appearanceDictationIndicator
+            }
+
+            Text(appearanceSurface.hint)
+                .font(Token.Typo.detail)
+                .foregroundStyle(Token.Palette.fogLow)
+                .padding(.horizontal, Token.Metric.settingsGroupInset)
+        }
+    }
+
     private var appearanceEyes: some View {
         SettingsSection(title: "Notch Eyes") {
             SettingsRow(
@@ -671,6 +695,35 @@ struct SettingsView: View {
                 )
             }
             .disabled(preferences.glass.material == .off)
+
+            RowDivider()
+
+            fineControlsToggle(isExpanded: $showGlassFineControls)
+
+            if showGlassFineControls {
+                RowDivider()
+
+                SettingsSlider(
+                    label: "Corner radius",
+                    detail: "Roundness of the expanded clipboard shelf.",
+                    value: $preferences.glass.cornerRadius,
+                    range: GlassSettings.radiusRange,
+                    format: "%.0f pt",
+                    step: 1
+                )
+
+                RowDivider()
+
+                SettingsSlider(
+                    label: "Rim highlight",
+                    detail: "Brightness of the glass edge stroke.",
+                    value: $preferences.glass.rimStrength,
+                    range: GlassSettings.rimRange,
+                    format: "%.2f",
+                    step: 0.02
+                )
+                .disabled(preferences.glass.material == .off)
+            }
         }
     }
 
@@ -690,24 +743,46 @@ struct SettingsView: View {
             RowDivider()
 
             VizPaletteChooser(selection: $preferences.viz.palette)
+
+            RowDivider()
+
+            fineControlsToggle(isExpanded: $showDictationFineControls)
+
+            if showDictationFineControls {
+                RowDivider()
+
+                SettingsSlider(
+                    label: "Wave height",
+                    detail: "Vertical travel of the dictation visualizer.",
+                    value: $preferences.viz.height,
+                    range: VizSettings.heightRange,
+                    format: "%.0f pt",
+                    step: 2
+                )
+            }
         }
     }
 
-    private var appearanceReset: some View {
-        SettingsSection(title: "Defaults") {
-            SettingsRow(
-                label: "Reset appearance",
-                detail: "Restores notch eyes, shelf cards, glass, and dictation indicator defaults."
-            ) {
-                ChipButton(title: "Reset") {
-                    preferences.eyes = EyesAppearance()
-                    preferences.shelf = ShelfSettings()
-                    preferences.glass = GlassSettings()
-                    preferences.viz.indicator = VizSettings().indicator
-                    preferences.viz.palette = VizSettings().palette
-                }
+    private func fineControlsToggle(isExpanded: Binding<Bool>) -> some View {
+        Button {
+            withAnimation(Motion.hoverOverlay) {
+                isExpanded.wrappedValue.toggle()
             }
+        } label: {
+            HStack(spacing: Token.Metric.base * 1.5) {
+                Image(systemName: isExpanded.wrappedValue ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Token.Palette.amberPin)
+                    .frame(width: 12)
+                Text("Fine controls")
+                    .font(Token.Typo.control)
+                    .foregroundStyle(Token.Palette.ashMid)
+                Spacer()
+            }
+            .padding(.vertical, Token.Metric.base)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
     }
 
     // MARK: Shortcuts
