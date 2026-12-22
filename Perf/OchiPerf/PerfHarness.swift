@@ -408,6 +408,13 @@ struct SplitMix64: RandomNumberGenerator {
 }
 
 enum PerfFixtures {
+    static func shortTempDirectory(prefix: String) throws -> URL {
+        let shortID = String(UUID().uuidString.prefix(8)).lowercased()
+        let dir = URL(fileURLWithPath: "/tmp/op-\(prefix)-\(shortID)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
     static func tempDirectory(prefix: String) throws -> URL {
         let dir = FileManager.default.temporaryDirectory
             .appending(path: "ochi-perf-\(prefix)-\(UUID().uuidString)", directoryHint: .isDirectory)

@@ -319,7 +319,7 @@ def cmd_live(args: argparse.Namespace) -> int:
 
     # 1) Cold/warm launch runs in isolated fixture dirs
     for run_idx in range(args.launch_runs):
-        tmp_dir = Path(tempfile.mkdtemp(prefix=f"ochi-perf-launch-{run_idx}-"))
+        tmp_dir = Path(tempfile.mkdtemp(prefix=f"op-l{run_idx}-", dir="/tmp"))
         probe_file = tmp_dir / "probe.json"
         env = os.environ.copy()
         env.update({
@@ -359,7 +359,7 @@ def cmd_live(args: argparse.Namespace) -> int:
     }
 
     # 2) Isolated soak + IPC hammer + footprint + sample + leaks
-    soak_dir = Path(tempfile.mkdtemp(prefix="ochi-perf-soak-"))
+    soak_dir = Path(tempfile.mkdtemp(prefix="op-soak-", dir="/tmp"))
     probe_file = soak_dir / "probe.json"
     env = os.environ.copy()
     env.update({
@@ -452,7 +452,7 @@ def cmd_trace(args: argparse.Namespace) -> int:
 
     if not target_pid:
         app_bin = ensure_release_app(args.no_build)
-        soak_dir = Path(tempfile.mkdtemp(prefix="ochi-perf-trace-"))
+        soak_dir = Path(tempfile.mkdtemp(prefix="op-tr-", dir="/tmp"))
         env = os.environ.copy()
         env.update({
             "NOTCH_STORE_DIR": str(soak_dir),

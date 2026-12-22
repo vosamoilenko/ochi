@@ -165,9 +165,9 @@ struct EyesIPCModelPerfSuite {
         }
 
         // 3) Real Unix domain socket NClipServer RTT + concurrency
-        let dir = try PerfFixtures.tempDirectory(prefix: "sock")
+        let dir = try PerfFixtures.shortTempDirectory(prefix: "ipc")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let sockURL = dir.appending(path: "perf.sock")
+        let sockURL = dir.appending(path: "p.sock")
         let server = NClipServer { request in
             await MainActor.run {
                 NClipCommands.answer(request, model: model)
@@ -271,7 +271,8 @@ struct EyesIPCModelPerfSuite {
         let ids = clips10k.map(\.id)
 
         // 1) Typing search query across 10k clips on MainActor
-        let queries = ["a", "ac", "acc", "acce", "accel", "accelerate", ""]
+        model.send(.beginSearch(""))
+        let queries = ["a", "ac", "acc", "acce", "accel", "accelerate", "vDSP", "nonexistent_xyz"]
         var qIdx = 0
         _ = PerfMeasure.sync(
             id: "model.search_typing.10k",
@@ -284,6 +285,7 @@ struct EyesIPCModelPerfSuite {
             qIdx += 1
             model.send(.searchChanged(q))
         }
+        model.send(.endSearch)
 
         // 2) Switching filter tabs across 10k clips
         let filters: [ClipFilter] = [.recent, .images, .links, .colors, .text, .files, .favorites]

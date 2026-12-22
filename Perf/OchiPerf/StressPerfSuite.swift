@@ -144,9 +144,9 @@ struct StressPerfSuite {
     func socketThreadChurnTorture() async throws {
         let clips = PerfFixtures.makeClips(count: 1_000)
         let model = AppModel(clips: clips)
-        let dir = try PerfFixtures.tempDirectory(prefix: "stress-sock")
+        let dir = try PerfFixtures.shortTempDirectory(prefix: "ch")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let sockURL = dir.appending(path: "churn.sock")
+        let sockURL = dir.appending(path: "c.sock")
 
         let server = NClipServer { req in
             await MainActor.run { NClipCommands.answer(req, model: model) }
