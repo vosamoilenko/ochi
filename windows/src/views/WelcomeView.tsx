@@ -612,13 +612,28 @@ export function WelcomeView() {
       last = now;
       const n = Math.max(1, Math.round(dt * 240));
       for (let i = 0; i < n; i++) tick(dt / n);
+      // Once awake, the eyes only move in the window being used: a tour left open must cost nothing.
+      if (awake && !document.hasFocus()) {
+        blinkAt = -1;
+        renderFrame();
+        raf = 0;
+        return;
+      }
       renderFrame();
       raf = requestAnimationFrame(frame);
     };
     raf = requestAnimationFrame(frame);
 
+    const resume = () => {
+      if (raf !== 0) return;
+      last = performance.now();
+      raf = requestAnimationFrame(frame);
+    };
+    window.addEventListener("focus", resume);
+
     return () => {
       cancelAnimationFrame(raf);
+      window.removeEventListener("focus", resume);
       ro.disconnect();
       stage.removeEventListener("pointermove", onMove);
       stage.removeEventListener("pointerleave", onLeave);

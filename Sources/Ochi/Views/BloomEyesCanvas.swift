@@ -124,6 +124,11 @@ final class BloomEyesModel {
         ]
     }
 
+    /// Called as the frames stop, so a pause never freezes the eyes mid-blink.
+    func rest() {
+        blinkAt = -1
+    }
+
     func triggerBlink() {
         if blinkAt < 0 { blinkAt = clock }
     }
@@ -246,9 +251,10 @@ final class BloomEyesModel {
 
 struct BloomEyesCanvas: View {
     let model: BloomEyesModel
+    let isPaused: Bool
 
     var body: some View {
-        TimelineView(.animation) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: isPaused)) { timeline in
             Canvas { context, size in
                 drawScene(into: &context, size: size)
             }
