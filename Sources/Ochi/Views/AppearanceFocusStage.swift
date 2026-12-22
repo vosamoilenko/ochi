@@ -51,7 +51,7 @@ enum AppearancePreset: String, CaseIterable, Identifiable, Sendable {
         let vizDefaults = VizSettings()
         var indicator = vizDefaults.indicator
         var palette = vizDefaults.palette
-        var waveHeight = vizDefaults.height
+        let waveHeight = vizDefaults.height
 
         switch self {
         case .original:
