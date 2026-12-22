@@ -458,19 +458,18 @@ struct SettingsView: View {
     private var storage: some View {
         SettingsSection(title: "Storage") {
             SettingsRow(
-                label: "Items kept per kind",
-                detail: "Limit per kind. Favorites never count."
+                label: "Image storage",
+                detail: "Oldest images go first. Favorites stay. Everything else is kept."
             ) {
                 HStack(spacing: Token.Metric.base + 2) {
-                    Text("\(preferences.retentionPerKind)")
+                    Text("\(preferences.imageStorageGB) GB")
                         .font(Token.Typo.meta)
                         .foregroundStyle(Token.Palette.boneWhite)
-                        .frame(minWidth: 26, alignment: .trailing)
+                        .frame(minWidth: 42, alignment: .trailing)
                     Stepper(
                         "",
-                        value: $preferences.retentionPerKind,
-                        in: Preferences.retentionRange,
-                        step: 10
+                        value: $preferences.imageStorageGB,
+                        in: Preferences.imageStorageRange
                     )
                     .labelsHidden()
                 }

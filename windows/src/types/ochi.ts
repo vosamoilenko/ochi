@@ -61,7 +61,7 @@ export interface AppSettings {
   ocrImages: boolean;
   capturePaused: boolean;
   gesturesMuted: boolean;
-  retentionPerKind: number;
+  imageStorageGb: number;
   vaultExpiryHours: number;
   ignoredApps: string[];
   inputOverlay: InputOverlaySettings;

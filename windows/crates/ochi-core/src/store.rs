@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 use uuid::Uuid;
 
+const DEFAULT_IMAGE_BUDGET_BYTES: u64 = 2_000_000_000;
+
 #[derive(Debug, Error)]
 pub enum StoreError {
     #[error("sqlite error: {0}")]
@@ -19,7 +21,7 @@ pub enum StoreError {
 pub struct ClipStore {
     conn: Connection,
     root_dir: PathBuf,
-    retention_per_kind: usize,
+    image_budget_bytes: u64,
     vault_expiry_hours: u64,
 }
 
@@ -33,7 +35,7 @@ impl ClipStore {
         Ok(Self {
             conn,
             root_dir,
-            retention_per_kind: 120,
+            image_budget_bytes: DEFAULT_IMAGE_BUDGET_BYTES,
             vault_expiry_hours: 12,
         })
     }
@@ -46,7 +48,7 @@ impl ClipStore {
         Ok(Self {
             conn,
             root_dir,
-            retention_per_kind: 120,
+            image_budget_bytes: DEFAULT_IMAGE_BUDGET_BYTES,
             vault_expiry_hours: 12,
         })
     }
@@ -85,9 +87,9 @@ impl ClipStore {
         self.root_dir.join("blobs")
     }
 
-    pub fn set_retention_per_kind(&mut self, limit: usize) -> Result<(), StoreError> {
-        self.retention_per_kind = limit.max(10);
-        self.prune_all_kinds()
+    pub fn set_image_budget(&mut self, bytes: u64) -> Result<(), StoreError> {
+        self.image_budget_bytes = bytes;
+        self.prune_images()
     }
 
     pub fn set_vault_expiry_hours(&mut self, hours: u64) -> Result<usize, StoreError> {
@@ -161,7 +163,9 @@ impl ClipStore {
             new_id
         };
 
-        self.prune_kind(classified.kind)?;
+        if classified.kind == ClipKind::Image {
+            self.prune_images()?;
+        }
         self.get(&id)?.ok_or_else(|| StoreError::Sql(rusqlite::Error::QueryReturnedNoRows))
     }
 
@@ -308,27 +312,23 @@ impl ClipStore {
         }
     }
 
-    fn prune_all_kinds(&mut self) -> Result<(), StoreError> {
-        for &kind in ClipKind::all() {
-            self.prune_kind(kind)?;
-        }
-        Ok(())
-    }
-
-    fn prune_kind(&mut self, kind: ClipKind) -> Result<(), StoreError> {
+    /// Only images are pruned, oldest first and by size. The newest always stays.
+    fn prune_images(&mut self) -> Result<(), StoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, blob_path FROM clips WHERE kind = ?1 AND pinned = 0 ORDER BY updated_at DESC, rowid DESC LIMIT -1 OFFSET ?2",
+            "SELECT id, blob_path FROM clips WHERE kind = 'image' AND pinned = 0 ORDER BY updated_at DESC, rowid DESC",
         )?;
-        let stale: Vec<(String, Option<String>)> = stmt
-            .query_map(params![kind.as_str(), self.retention_per_kind as i64], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })?
-            .filter_map(Result::ok)
-            .collect();
-        for (id, blob) in stale {
-            self.conn.execute("DELETE FROM clips WHERE id = ?1", params![id])?;
-            if let Some(path) = blob {
-                let _ = fs::remove_file(path);
+        let images: Vec<(String, Option<String>)> = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        drop(stmt);
+        let mut used = 0u64;
+        for (index, (id, blob)) in images.into_iter().enumerate() {
+            used += blob
+                .as_deref()
+                .and_then(|path| fs::metadata(path).ok())
+                .map_or(0, |meta| meta.len());
+            if index > 0 && used > self.image_budget_bytes {
+                self.delete(&id)?;
             }
         }
         Ok(())
@@ -432,41 +432,53 @@ mod tests {
         assert_eq!(search[0].id, a.id);
     }
 
+    fn clip(kind: ClipKind, text: &str, blob_path: Option<String>) -> NewClip {
+        NewClip {
+            kind: Some(kind),
+            text: text.into(),
+            ocr_text: None,
+            source_app: None,
+            blob_path,
+            image_width: None,
+            image_height: None,
+        }
+    }
+
     #[test]
-    fn enforces_retention_while_keeping_pinned_clips() {
+    fn keeps_all_text_and_prunes_only_images_past_the_budget() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = ClipStore::in_memory(dir.path()).unwrap();
-        store.set_retention_per_kind(10).unwrap();
+        store.set_image_budget(300).unwrap();
 
-        let first = store
-            .upsert(NewClip {
-                kind: Some(ClipKind::Text),
-                text: "pinned note".into(),
-                ocr_text: None,
-                source_app: None,
-                blob_path: None,
-                image_width: None,
-                image_height: None,
-            })
-            .unwrap();
-        store.set_pinned(&first.id, true).unwrap();
-
-        for i in 0..15 {
-            store
-                .upsert(NewClip {
-                    kind: Some(ClipKind::Text),
-                    text: format!("note #{i}"),
-                    ocr_text: None,
-                    source_app: None,
-                    blob_path: None,
-                    image_width: None,
-                    image_height: None,
-                })
+        for i in 0..300 {
+            store.upsert(clip(ClipKind::Text, &format!("note #{i}"), None)).unwrap();
+        }
+        let mut paths = Vec::new();
+        for i in 0..6 {
+            let path = store.blobs_dir().join(format!("{i}.png"));
+            fs::write(&path, [0u8; 100]).unwrap();
+            let record = store
+                .upsert(clip(ClipKind::Image, "", Some(path.to_string_lossy().into_owned())))
                 .unwrap();
+            if i == 0 {
+                store.set_pinned(&record.id, true).unwrap();
+            }
+            paths.push(path);
         }
 
-        let items = store.list(None, Some(ClipKind::Text), false, 50).unwrap();
-        assert_eq!(items.len(), 11); // 1 pinned + 10 retained unpinned
-        assert!(items.iter().any(|c| c.id == first.id));
+        assert_eq!(store.list(None, Some(ClipKind::Text), false, 1000).unwrap().len(), 300);
+        let kept: Vec<bool> = paths.iter().map(|p| p.exists()).collect();
+        assert_eq!(kept, [true, false, false, true, true, true]); // pinned + the newest 300 bytes
+        assert_eq!(store.list(None, Some(ClipKind::Image), false, 50).unwrap().len(), 4);
+    }
+
+    #[test]
+    fn settings_saved_before_the_image_budget_still_load() {
+        let mut json = serde_json::to_value(crate::models::AppSettings::default()).unwrap();
+        let map = json.as_object_mut().unwrap();
+        map.remove("imageStorageGb");
+        map.insert("retentionPerKind".into(), 120.into());
+        let settings: crate::models::AppSettings = serde_json::from_value(json).unwrap();
+        assert_eq!(settings.image_storage_gb, 2);
     }
 }

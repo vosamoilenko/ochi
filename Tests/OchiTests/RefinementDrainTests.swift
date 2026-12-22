@@ -7,7 +7,6 @@ import Testing
 struct RefinementDrainTests {
     private func store(texts: Int = 1) async throws -> ClipStore {
         let store = try ClipStore.inMemory()
-        try await store.setRetentionLimit(500)
         for i in 0..<texts {
             try await store.upsert(.text("clip number \(i)"), source: "test")
         }
@@ -24,6 +23,36 @@ struct RefinementDrainTests {
         let record = try #require(await store.records().first)
         #expect(record.kind == .text)
         #expect(record.isRefined(by: FakeRefiner.stampKey))
+    }
+
+    @Test func oldRowsComeBackWhenTheyNeedWorkAgain() async throws {
+        let store = try ClipStore.inMemory()
+        for i in 0..<3 {
+            try await store.upsert(.text("clip \(i)"), source: "test", now: Date(timeIntervalSince1970: Double(i)))
+        }
+        func pending(blockedBy: [String] = []) async throws -> [String?] {
+            try await store.pending(kinds: [.text], key: "k", blockedBy: blockedBy, limit: 10).map(\.previewText)
+        }
+        // Blocked rows must stay in range for the scan that follows the blocker's stamp.
+        #expect(try await pending(blockedBy: ["first"]).isEmpty)
+        #expect(try await pending().count == 3)
+
+        let rows = try await store.records()
+        for row in rows { try await store.apply(.stamped(row.id), key: "k", claimed: [.text]) }
+        #expect(try await pending().isEmpty)
+        #expect(try await pending().isEmpty)
+
+        let oldest = try #require(rows.last)
+        _ = try await store.setText(oldest.id, "edited")
+        #expect(try await pending() == ["edited"])
+
+        try await store.apply(.stamped(oldest.id), key: "k", claimed: [.text])
+        #expect(try await pending().isEmpty)
+        var snapshot = try #require(try await store.snapshots([oldest.id]).first)
+        snapshot.refinedAt = [:]
+        try await store.delete([oldest.id])
+        try await store.restore([snapshot])
+        #expect(try await pending() == ["edited"])
     }
 
     @Test func kickIsSingleFlight() async throws {

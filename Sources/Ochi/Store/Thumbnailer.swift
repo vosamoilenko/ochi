@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -16,6 +17,18 @@ enum Thumbnailer {
         guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
         else { return nil }
         return pngData(from: thumbnail)
+    }
+
+    /// A moment in, not the first frame: a recording often opens on the picker still fading out.
+    static func png(fromVideo url: URL, maxPixel: Int) async -> Data? {
+        let asset = AVURLAsset(url: url)
+        guard let duration = try? await asset.load(.duration) else { return nil }
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: maxPixel, height: maxPixel)
+        let moment = CMTime(seconds: min(1, duration.seconds / 2), preferredTimescale: 600)
+        guard let frame = try? await generator.image(at: moment).image else { return nil }
+        return pngData(from: frame)
     }
 
     static func pngData(from image: CGImage) -> Data? {

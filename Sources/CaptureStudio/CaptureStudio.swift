@@ -47,6 +47,7 @@ public final class CaptureStudio: NSObject, NSWindowDelegate, ObservableObject {
     private let hotkeys: Hotkeys
     let openSettings: () -> Void
     let anchor: () -> NSView?
+    private let onRecording: (URL) -> Void
     private let onStatus: (_ recording: Bool, _ detail: String) -> Void
     var activeScreen: NSScreen? {
         NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
@@ -57,12 +58,14 @@ public final class CaptureStudio: NSObject, NSWindowDelegate, ObservableObject {
         hotkeys: Hotkeys,
         openSettings: @escaping () -> Void,
         anchor: @escaping () -> NSView?,
+        onRecording: @escaping (URL) -> Void,
         onStatus: @escaping (_ recording: Bool, _ detail: String) -> Void
     ) {
         Output.root = storage
         self.hotkeys = hotkeys
         self.openSettings = openSettings
         self.anchor = anchor
+        self.onRecording = onRecording
         self.onStatus = onStatus
         super.init()
     }
@@ -100,7 +103,9 @@ public final class CaptureStudio: NSObject, NSWindowDelegate, ObservableObject {
             onEvent: { [weak self] line in self?.toast(line) },
             onStateChange: { [weak self] _ in self?.updateHUD() })
         recorder.onFile = { [weak self] url, detail, screen in
-            self?.ready(RecentFile(url: url, description: detail), screen: screen)
+            let item = RecentFile(url: url, description: detail)
+            if item.video { self?.onRecording(url) }
+            self?.ready(item, screen: screen)
         }
         recorder.onDemo = { [weak self] url in self?.editVideo(url) }
         recorder.onText = { [weak self] data in self?.readText(data: data) }

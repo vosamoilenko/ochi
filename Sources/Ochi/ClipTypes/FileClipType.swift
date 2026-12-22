@@ -20,7 +20,10 @@ struct FileClipType: ClipType {
     }
 
     func card(_ clip: Clip, _ context: CardContext) -> AnyView {
-        AnyView(
+        if clip.blobFilename != nil {
+            return AnyView(RecordingTileBody(clip: clip, shelf: context.shelf, thumbnails: context.thumbnails))
+        }
+        return AnyView(
             FileTileBody(
                 clip: clip,
                 shelf: context.shelf,
@@ -105,6 +108,35 @@ extension Clip {
 }
 
 // MARK: - Card
+
+private struct RecordingTileBody: View {
+    let clip: Clip
+    let shelf: ShelfSettings
+    let thumbnails: ThumbnailCache?
+
+    var body: some View {
+        BlobImage(name: clip.blobFilename, thumbnails: thumbnails, contentMode: shelf.imageContentMode)
+            .opacity(clip.isMissing ? 0.35 : 1)
+            .overlay(alignment: .bottom) {
+                if shelf.imageScrimHeight > 0 {
+                    Token.Palette.tileScrim.frame(height: shelf.imageScrimHeight)
+                }
+            }
+            .overlay {
+                if clip.isMissing {
+                    Text("Moved or deleted")
+                        .font(shelf.metaFont)
+                        .foregroundStyle(Token.Palette.warning)
+                } else {
+                    Image(systemName: "play.fill")
+                        .font(.system(size: shelf.fileIconSize * 0.4))
+                        .foregroundStyle(.white)
+                        .padding(Token.Metric.base + 2)
+                        .background(.black.opacity(0.45), in: Circle())
+                }
+            }
+    }
+}
 
 private struct FileTileBody: View {
     let clip: Clip

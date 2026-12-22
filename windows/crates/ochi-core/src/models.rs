@@ -214,7 +214,8 @@ pub struct AppSettings {
     pub ocr_images: bool,
     pub capture_paused: bool,
     pub gestures_muted: bool,
-    pub retention_per_kind: usize,
+    #[serde(default = "default_image_storage_gb")]
+    pub image_storage_gb: u64,
     pub vault_expiry_hours: u64,
     pub ignored_apps: Vec<String>,
     pub input_overlay: InputOverlaySettings,
@@ -250,6 +251,9 @@ pub struct AppSettings {
     pub has_seen_welcome: bool,
 }
 
+fn default_image_storage_gb() -> u64 {
+    2
+}
 fn default_true() -> bool {
     true
 }
@@ -283,7 +287,7 @@ impl Default for AppSettings {
             ocr_images: true,
             capture_paused: false,
             gestures_muted: false,
-            retention_per_kind: 120,
+            image_storage_gb: default_image_storage_gb(),
             vault_expiry_hours: 12,
             ignored_apps: vec!["1Password.exe".into(), "Bitwarden.exe".into(), "KeePassXC.exe".into()],
             input_overlay: InputOverlaySettings::default(),

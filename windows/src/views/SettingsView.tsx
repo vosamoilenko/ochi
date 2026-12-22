@@ -96,7 +96,7 @@ const FALLBACK_SETTINGS: AppSettings = {
   ocrImages: true,
   capturePaused: false,
   gesturesMuted: false,
-  retentionPerKind: 120,
+  imageStorageGb: 2,
   vaultExpiryHours: 12,
   ignoredApps: ["1Password.exe", "Bitwarden.exe", "KeePassXC.exe"],
   inputOverlay: {

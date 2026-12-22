@@ -375,7 +375,7 @@ final class MemoryDefaults: UserDefaults {
         #expect(preferences.isCapturePaused == false)
         #expect(preferences.hotkey == .default)
         #expect(preferences.pastePlainHotkey == .pastePlainDefault)
-        #expect(preferences.retentionPerKind == Retention.limitPerKind)
+        #expect(preferences.imageStorageGB == Preferences.defaultImageStorageGB)
     }
 
     @Test func anOldScreenTextChordIsNotInheritedAsThePasteChord() {
@@ -408,17 +408,17 @@ final class MemoryDefaults: UserDefaults {
         #expect(defaults.bool(forKey: "autoPasteEnabled") == false)
     }
 
-    @Test func retentionIsClampedOnWrite() {
+    @Test func imageStorageIsClampedOnWrite() {
         let (preferences, _) = makePreferences()
-        preferences.retentionPerKind = 5
-        #expect(preferences.retentionPerKind == Preferences.retentionRange.lowerBound)
-        preferences.retentionPerKind = 100_000
-        #expect(preferences.retentionPerKind == Preferences.retentionRange.upperBound)
+        preferences.imageStorageGB = 0
+        #expect(preferences.imageStorageGB == Preferences.imageStorageRange.lowerBound)
+        preferences.imageStorageGB = 100_000
+        #expect(preferences.imageStorageGB == Preferences.imageStorageRange.upperBound)
     }
 
-    @Test func retentionIsClampedOnRead() {
-        let (preferences, _) = makePreferences { $0.set(9_999, forKey: "retentionPerKind") }
-        #expect(preferences.retentionPerKind == Preferences.retentionRange.upperBound)
+    @Test func imageStorageIsClampedOnRead() {
+        let (preferences, _) = makePreferences { $0.set(9_999, forKey: "imageStorageGB") }
+        #expect(preferences.imageStorageGB == Preferences.imageStorageRange.upperBound)
     }
 
     @Test func undoDepthDefaultsTo100() {
