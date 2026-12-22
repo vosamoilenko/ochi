@@ -165,9 +165,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         session.onCopy = { [weak model] text in model?.copyTranscript(text) }
         model.transcribe = session
-        if preferences.viz.showsLiveTranscript {
-            Task(priority: .utility) { await SpeechModels.shared.prewarm() }
-        }
     }
 
     // MARK: Preferences
