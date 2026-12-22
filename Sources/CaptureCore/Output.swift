@@ -43,7 +43,9 @@ public enum Output {
             let target = Preset(
                 id: "fit", name: "Fit", maxLongSide: side, fps: preset.fps,
                 videoKbps: isVideo ? Int(rate) : preset.videoKbps)
-            try Shrink.file(source, to: file, preset: target)
+            try await Task.detached(priority: .userInitiated) {
+                try Shrink.file(source, to: file, preset: target)
+            }.value
             let size = Shrink.fileSize(file)
             if size > 0 && size <= bytes { return try publish(file, to: output, tag: "fit") }
             try FileManager.default.removeItem(at: file)

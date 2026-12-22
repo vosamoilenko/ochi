@@ -108,7 +108,7 @@ public final class CaptureStudio: NSObject, NSWindowDelegate, ObservableObject {
             self?.ready(item, screen: screen)
         }
         recorder.onDemo = { [weak self] url in self?.editVideo(url) }
-        recorder.onText = { [weak self] data in self?.readText(data: data) }
+        recorder.onText = { [weak self] image in self?.readText(image: image) }
         recorder.onRecovery = { [weak self] file in self?.recover(file) }
         return recorder
     }()

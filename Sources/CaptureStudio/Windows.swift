@@ -195,11 +195,14 @@ extension CaptureStudio {
         toast(item.video ? "File copied" : "Image copied")
     }
 
-    func readText(from url: URL? = nil, data: Data? = nil) {
+    func readText(from url: URL? = nil, image: CGImage? = nil, data: Data? = nil) {
         Task {
             do {
                 let level: TextRecognizer.Level = defaults.bool(forKey: CaptureKey.accurateOCR) ? .accurate : .fast
-                let text = try await Task.detached {
+                let text = try await Task.detached(priority: .userInitiated) {
+                    if let image {
+                        return try await TextRecognizer.text(in: image, level: level)
+                    }
                     let bytes: Data
                     if let data {
                         bytes = data

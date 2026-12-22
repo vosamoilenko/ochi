@@ -59,7 +59,7 @@ final class Recorder: NSObject, ObservableObject, SCRecordingOutputDelegate, SCC
     private var outline: NSWindow?
     private let sampleSink = SampleSink()
     var onFile: (URL, String, NSScreen?) -> Void = { _, _, _ in }
-    var onText: (Data) -> Void = { _ in }
+    var onText: (CGImage) -> Void = { _ in }
     var onRecovery: (URL) -> Void = { _ in }
     private let onEvent: (String) -> Void
     private let onStateChange: (Bool) -> Void
@@ -141,7 +141,7 @@ final class Recorder: NSObject, ObservableObject, SCRecordingOutputDelegate, SCC
                 let image = try await SCScreenshotManager.captureImage(
                     contentFilter: captureFilter, configuration: config)
                 if text {
-                    onText(try await Self.png(image))
+                    onText(image)
                 } else {
                     try await save(image, screen: region.screen)
                 }

@@ -39,6 +39,14 @@ import Testing
         #expect(invoice.lowerBound < total.lowerBound)
     }
 
+    @Test func visionReadsRenderedTextDirectlyFromCGImage() async throws {
+        let image = try #require(Self.textImage(["HELLO", "WORLD 2026"]))
+        let text = try await TextRecognizer.text(in: image, level: .accurate)
+        let hello = try #require(text.range(of: "HELLO"))
+        let world = try #require(text.range(of: "WORLD"))
+        #expect(hello.lowerBound < world.lowerBound)
+    }
+
     @Test func aPictureWithNoTextReadsAsExactlyEmpty() async throws {
         let png = try #require(TestImage.png())
         #expect(try await TextRecognizer.text(in: png, level: .accurate).isEmpty)
@@ -46,6 +54,11 @@ import Testing
 
     /// Large black text on white, so the test does not depend on Vision's accuracy on small type.
     private static func textPNG(_ lines: [String], size: Int = 512) -> Data? {
+        guard let image = textImage(lines, size: size) else { return nil }
+        return Thumbnailer.pngData(from: image)
+    }
+
+    private static func textImage(_ lines: [String], size: Int = 512) -> CGImage? {
         guard let context = CGContext(
             data: nil,
             width: size,
@@ -73,7 +86,6 @@ import Testing
         }
         NSGraphicsContext.restoreGraphicsState()
 
-        guard let image = context.makeImage() else { return nil }
-        return Thumbnailer.pngData(from: image)
+        return context.makeImage()
     }
 }
