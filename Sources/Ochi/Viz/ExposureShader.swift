@@ -1,14 +1,77 @@
 import Foundation
 import Metal
+import os
 
 /// The recording face and its voice as a long exposure of a tube: the eyes at the right, the red
 /// dot at the left, and a white trace drawn out of one eye into the dot, smeared and under grain.
 ///
-/// The source is compiled when first used, so the build needs no Metal toolchain. `nil` when there
-/// is no GPU or the source does not compile, and the strip then draws the eyes.
+/// The source is compiled off the main actor via `prewarm()` at launch (falling back to synchronous
+/// compilation only if accessed before prewarm completes). `nil` when there is no GPU or the source
+/// does not compile, and the strip then draws the eyes.
 @MainActor
 final class ExposureShader {
-    static let shared = ExposureShader()
+    private struct Compiled: @unchecked Sendable {
+        let device: MTLDevice
+        let queue: MTLCommandQueue
+        let pipeline: MTLRenderPipelineState
+    }
+
+    private enum CacheState: @unchecked Sendable {
+        case empty
+        case ready(Compiled?)
+    }
+
+    private nonisolated static let cache = OSAllocatedUnfairLock<CacheState>(initialState: .empty)
+    private nonisolated static let prewarmStarted = OSAllocatedUnfairLock<Bool>(initialState: false)
+
+    static let shared: ExposureShader? = {
+        guard let compiled = cachedOrCompile() else { return nil }
+        return ExposureShader(compiled: compiled)
+    }()
+
+    /// Compiles the Metal library on a utility queue so first dictation never stalls `@MainActor`.
+    nonisolated static func prewarm() {
+        let shouldStart = prewarmStarted.withLock { started -> Bool in
+            if started { return false }
+            started = true
+            return true
+        }
+        guard shouldStart else { return }
+        DispatchQueue.global(qos: .utility).async {
+            let compiled = compilePipeline()
+            cache.withLock { state in
+                if case .empty = state { state = .ready(compiled) }
+            }
+        }
+    }
+
+    private nonisolated static func cachedOrCompile() -> Compiled? {
+        if case .ready(let compiled) = cache.withLock({ $0 }) {
+            return compiled
+        }
+        let compiled = compilePipeline()
+        return cache.withLock { state in
+            if case .ready(let existing) = state { return existing }
+            state = .ready(compiled)
+            return compiled
+        }
+    }
+
+    private nonisolated static func compilePipeline() -> Compiled? {
+        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else { return nil }
+        do {
+            let library = try device.makeLibrary(source: Self.source, options: nil)
+            let descriptor = MTLRenderPipelineDescriptor()
+            descriptor.vertexFunction = library.makeFunction(name: "exposureVertex")
+            descriptor.fragmentFunction = library.makeFunction(name: "exposureFragment")
+            descriptor.colorAttachments[0].pixelFormat = Self.pixelFormat
+            let pipeline = try device.makeRenderPipelineState(descriptor: descriptor)
+            return Compiled(device: device, queue: queue, pipeline: pipeline)
+        } catch {
+            NSLog("ExposureShader: %@", String(describing: error))
+            return nil
+        }
+    }
 
     static let samples = 256
 
@@ -32,24 +95,13 @@ final class ExposureShader {
     private let pipeline: MTLRenderPipelineState
     private var scratch = [Float](repeating: 0, count: ExposureShader.samples)
 
-    private init?() {
-        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else { return nil }
-        do {
-            let library = try device.makeLibrary(source: Self.source, options: nil)
-            let descriptor = MTLRenderPipelineDescriptor()
-            descriptor.vertexFunction = library.makeFunction(name: "exposureVertex")
-            descriptor.fragmentFunction = library.makeFunction(name: "exposureFragment")
-            descriptor.colorAttachments[0].pixelFormat = Self.pixelFormat
-            pipeline = try device.makeRenderPipelineState(descriptor: descriptor)
-        } catch {
-            NSLog("ExposureShader: %@", String(describing: error))
-            return nil
-        }
-        self.device = device
-        self.queue = queue
+    private init(compiled: Compiled) {
+        self.device = compiled.device
+        self.queue = compiled.queue
+        self.pipeline = compiled.pipeline
     }
 
-    static let pixelFormat: MTLPixelFormat = .bgra8Unorm
+    nonisolated static let pixelFormat: MTLPixelFormat = .bgra8Unorm
 
     /// One frame into `pass`. `history` is the level per tick, newest first.
     @discardableResult
@@ -83,7 +135,7 @@ final class ExposureShader {
         return buffer
     }
 
-    private static let source = """
+    private nonisolated static let source = """
         #include <metal_stdlib>
         using namespace metal;
 

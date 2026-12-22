@@ -40,6 +40,7 @@ final class NotchWindowController {
     private var screenObserver: NSObjectProtocol?
     private var hotkeyObservers: [NSObjectProtocol] = []
     private var hotkeyWakeTask: Task<Void, Never>?
+    private var collapseHideTask: Task<Void, Never>?
     var recordingControlsFrame: () -> CGRect? = { nil }
     var passesEscape: () -> Bool = { false }
     var onDrawGesture: () -> Void = {}
@@ -100,7 +101,7 @@ final class NotchWindowController {
         gestures.onDraw = { [weak self] in self?.onDrawGesture() }
         gestures.onVideoRecord = { [weak self] in self?.onVideoRecordGesture() }
         observeGestureMute()
-        eyes.start()
+        eyes.start(installPointerMonitors: false)
 
         screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
@@ -121,6 +122,8 @@ final class NotchWindowController {
         }
         hotkeyWakeTask?.cancel()
         hotkeyWakeTask = nil
+        collapseHideTask?.cancel()
+        collapseHideTask = nil
         removeHotkeyRecoveryObservers()
         model.onStateSettled = nil
         hover.stop()
@@ -256,7 +259,7 @@ final class NotchWindowController {
         viz?.reframe(for: geometry, screen: screen)
 
         if let panel {
-            panel.setFrame(geometry.panelFrame, display: true)
+            panel.setFrame(geometry.panelFrame, display: model.state.isExpanded)
             (panel.contentView as? NSHostingView<NotchRootView>)?.rootView = rootView(for: geometry)
             return
         }
@@ -303,9 +306,31 @@ final class NotchWindowController {
         hosting.frame = CGRect(origin: .zero, size: geometry.panelFrame.size)
         panel.contentView = hosting
 
-        panel.orderFrontRegardless()
         self.panel = panel
+        if model.state.isExpanded {
+            panel.orderFrontRegardless()
+        }
         applyMouseHandling()
+    }
+
+    /// Orders out the oversized liquid-glass `KeyPanel` once its collapse animation settles so
+    /// WindowServer does not composite an idle transparent surface over every desktop frame.
+    private func applyPanelVisibility(expanded: Bool) {
+        guard let panel else { return }
+        if expanded {
+            collapseHideTask?.cancel()
+            collapseHideTask = nil
+            if !panel.isVisible {
+                panel.orderFrontRegardless()
+            }
+        } else {
+            collapseHideTask?.cancel()
+            collapseHideTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(350))
+                guard !Task.isCancelled, let self, !self.model.state.isExpanded else { return }
+                self.panel?.orderOut(nil)
+            }
+        }
     }
 
     private func rootView(for geometry: NotchGeometry) -> NotchRootView {
@@ -337,6 +362,7 @@ final class NotchWindowController {
                 self.applyKeyState()
                 self.applyHoverKeys()
                 let expanded = self.model.state.isExpanded
+                self.applyPanelVisibility(expanded: expanded)
                 self.pill?.panelExpanded(expanded)
                 self.viz?.panelExpanded(expanded)
                 self.publishSurface()
@@ -597,6 +623,7 @@ final class NotchWindowController {
     private func pointerMoved(to location: CGPoint) {
         PerfProbe.shared.count("pointer.moved")
         if !model.state.isExpanded { PerfProbe.shared.count("pointer.collapsed") }
+        eyes.handlePointerMove(to: location)
 
         if !model.state.isExpanded,
            let screen = PerfProbe.shared.measure("pointer.screenLookup", {

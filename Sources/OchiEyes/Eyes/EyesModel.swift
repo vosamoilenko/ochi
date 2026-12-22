@@ -34,13 +34,14 @@ final class EyesModel: EyesEventSink {
                 || settings.sleepCurve != oldValue.sleepCurve
                 || settings.headTurn != oldValue.headTurn
                 || settings.headPose != oldValue.headPose else { return }
-            render = EyeReducer.render(
+            let nextRender = EyeReducer.render(
                 state,
                 sleep: settings.sleepCurve,
                 palette: settings.palette,
                 headTurn: settings.headTurn,
                 head: settings.headPose
             )
+            if nextRender != render { render = nextRender }
             // The head is the one part of the face that cannot be repainted from a settings
             // change alone: its pose lives in a spring, and a spring only moves on a frame.
             // Without this a slider dragged while the face is parked shows the *old* head
@@ -142,13 +143,14 @@ final class EyesModel: EyesEventSink {
         queue.removeAll(keepingCapacity: true)
         let (next, activity) = EyeReducer.step(state, input: input, random: &random)
         state = next
-        render = EyeReducer.render(
+        let nextRender = EyeReducer.render(
             next,
             sleep: curve,
             palette: settings.palette,
             headTurn: settings.headTurn,
             head: settings.headPose
         )
+        if nextRender != render { render = nextRender }
         return activity
     }
 }

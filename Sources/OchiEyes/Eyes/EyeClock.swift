@@ -49,6 +49,7 @@ final class EyeClock: NSObject {
     /// The timer that stands in for the display link until a view exists.
     private var fallback: Timer?
     private var sleeper: Task<Void, Never>?
+    private var powerObserver: NSObjectProtocol?
     /// When the current automatic park began, so a `wake()` can credit the reducer the time
     /// already slept. The sleeper's own tick measures it for the park that runs to term; this
     /// is for the park an event cuts short, whose elapsed time otherwise vanishes — every
@@ -76,10 +77,9 @@ final class EyeClock: NSObject {
     func attach(to view: NSView?) {
         guard host !== view else { return }
         host = view
-        // A running clock is on whichever driver the old host allowed — the fallback timer if
-        // there was none. Swap it for the new host's display link now, not at the next park.
+        // Old display link belonged to the previous view; tear it down so the next resume creates one on `view`.
+        teardownLink()
         guard isRunning else { return }
-        suspend()
         resume()
     }
 
@@ -89,6 +89,7 @@ final class EyeClock: NSObject {
         parkedUntil = nil
         pending = 0
         lastStamp = nil
+        installPowerObserverIfNeeded()
         resume()
     }
 
@@ -100,7 +101,8 @@ final class EyeClock: NSObject {
         pending = 0
         parkBegan = nil
         lastStamp = nil
-        suspend()
+        teardownLink()
+        removePowerObserver()
         sleeper?.cancel()
         sleeper = nil
     }
@@ -164,13 +166,32 @@ final class EyeClock: NSObject {
 
     // MARK: The hardware
 
+    /// Caps ProMotion 120 Hz displays to 60 Hz (30 Hz in Low Power Mode) — notch eyes do not need
+    /// 120fps CPU Canvas redraws.
+    static func preferredFrameRateRange(lowPowerMode: Bool = ProcessInfo.processInfo.isLowPowerModeEnabled) -> CAFrameRateRange {
+        if lowPowerMode {
+            CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
+        } else {
+            CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+        }
+    }
+
     private func resume() {
-        guard drive == .automatic, isStarted, link == nil, fallback == nil, sleeper == nil else { return }
+        guard drive == .automatic, isStarted, sleeper == nil else { return }
+        if let link {
+            guard link.isPaused else { return }
+            lastStamp = now()
+            link.preferredFrameRateRange = Self.preferredFrameRateRange()
+            link.isPaused = false
+            return
+        }
+        guard fallback == nil else { return }
         lastStamp = now()
         if let host {
             // The link retains its target, and the clock owns the link: a direct target would
             // keep the clock alive for as long as nothing invalidated it.
             let link = host.displayLink(target: DisplayLinkTarget(self), selector: #selector(DisplayLinkTarget.fired))
+            link.preferredFrameRateRange = Self.preferredFrameRateRange()
             link.add(to: .main, forMode: .common)
             self.link = link
         } else {
@@ -184,12 +205,41 @@ final class EyeClock: NSObject {
         }
     }
 
+    /// Pauses the display link in place during a park instead of invalidating and reallocating it
+    /// every 0.3–1 s.
     private func suspend() {
+        link?.isPaused = true
+        fallback?.invalidate()
+        fallback = nil
+        lastStamp = nil
+    }
+
+    private func teardownLink() {
         link?.invalidate()
         link = nil
         fallback?.invalidate()
         fallback = nil
         lastStamp = nil
+    }
+
+    private func installPowerObserverIfNeeded() {
+        guard drive == .automatic, powerObserver == nil else { return }
+        powerObserver = NotificationCenter.default.addObserver(
+            forName: .NSProcessInfoPowerStateDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.link?.preferredFrameRateRange = Self.preferredFrameRateRange()
+            }
+        }
+    }
+
+    private func removePowerObserver() {
+        if let powerObserver {
+            NotificationCenter.default.removeObserver(powerObserver)
+            self.powerObserver = nil
+        }
     }
 
     private func scheduleWake(after interval: TimeInterval) {

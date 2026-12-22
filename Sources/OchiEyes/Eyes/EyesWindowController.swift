@@ -36,6 +36,8 @@ final class EyesWindowController {
     private var yieldsToPanel = false
     /// NotchClipboard's recording pill or strip is up and owns the cutout.
     private var yieldsToPill = false
+    /// Display or system is asleep / screen locked / user session inactive.
+    private var isSystemSuspended = false
 
     init(settings: EyesSettings = EyesSettings(), model: EyesModel? = nil) {
         self.settings = settings
@@ -43,7 +45,7 @@ final class EyesWindowController {
     }
 
     var isVisible: Bool {
-        settings.isEnabled && !yieldsToPanel && !yieldsToPill && geometry != nil && screen != nil
+        settings.isEnabled && !yieldsToPanel && !yieldsToPill && !isSystemSuspended && geometry != nil && screen != nil
     }
 
     // MARK: Entry points
@@ -65,6 +67,13 @@ final class EyesWindowController {
     /// NotchClipboard's recording pill or level strip came up or went away.
     func pillVisible(_ visible: Bool) {
         yieldsToPill = visible
+        apply()
+    }
+
+    /// Display sleep, machine sleep, or session lock: tears down the clock until wake.
+    func setSystemSuspended(_ suspended: Bool) {
+        guard isSystemSuspended != suspended else { return }
+        isSystemSuspended = suspended
         apply()
     }
 
