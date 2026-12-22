@@ -80,6 +80,19 @@ import Testing
         #expect(!clips[1].matchesSearch("BETA"))
     }
 
+    @Test func aSearchResultsIndexIsTheOneGetTakes() {
+        let model = model([clip(0, text: "gamma"), clip(1, text: "delta"), clip(2, text: "alpha")])
+        let found = clips(NClipCommands.answer(.search(query: "alpha", limit: 10), model: model))
+        #expect(found.map(\.index) == [3])
+        #expect(NClipCommands.answer(.get(index: 3, reveal: false), model: model) == .text("alpha"))
+    }
+
+    @Test func textInsideAScreenshotIsSearchable() {
+        var shot = clip(0)
+        shot.imageText = "Error: card_declined"
+        #expect(shot.matchesSearch("CARD_DECLINED"))
+    }
+
     // MARK: Secrets
 
     @Test func aVaultedClipListsMaskedAndGetsRefused() {
