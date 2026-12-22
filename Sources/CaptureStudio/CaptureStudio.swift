@@ -47,7 +47,9 @@ public final class CaptureStudio: NSObject, NSWindowDelegate, ObservableObject {
     private let hotkeys: Hotkeys
     let openSettings: () -> Void
     let anchor: () -> NSView?
-    let onCapture: (URL) -> Void
+    let onRecordingFinishing: (_ id: UUID, _ thumbnailPNG: Data?) -> Void
+    let onRecordingFailed: (_ id: UUID) -> Void
+    let onCapture: (_ url: URL, _ pendingID: UUID?, _ thumbnailPNG: Data?) -> Void
     private let onStatus: (_ recording: Bool, _ detail: String) -> Void
     var activeScreen: NSScreen? {
         NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
@@ -58,13 +60,17 @@ public final class CaptureStudio: NSObject, NSWindowDelegate, ObservableObject {
         hotkeys: Hotkeys,
         openSettings: @escaping () -> Void,
         anchor: @escaping () -> NSView?,
-        onCapture: @escaping (URL) -> Void,
+        onRecordingFinishing: @escaping (_ id: UUID, _ thumbnailPNG: Data?) -> Void = { _, _ in },
+        onRecordingFailed: @escaping (_ id: UUID) -> Void = { _ in },
+        onCapture: @escaping (_ url: URL, _ pendingID: UUID?, _ thumbnailPNG: Data?) -> Void,
         onStatus: @escaping (_ recording: Bool, _ detail: String) -> Void
     ) {
         Output.root = storage
         self.hotkeys = hotkeys
         self.openSettings = openSettings
         self.anchor = anchor
+        self.onRecordingFinishing = onRecordingFinishing
+        self.onRecordingFailed = onRecordingFailed
         self.onCapture = onCapture
         self.onStatus = onStatus
         super.init()
@@ -102,8 +108,14 @@ public final class CaptureStudio: NSObject, NSWindowDelegate, ObservableObject {
         let recorder = Recorder(
             onEvent: { [weak self] line in self?.toast(line) },
             onStateChange: { [weak self] _ in self?.updateHUD() })
-        recorder.onFile = { [weak self] url, detail, screen in
-            self?.deliverCapture(url, description: detail, screen: screen)
+        recorder.onFinishing = { [weak self] id, thumb in
+            self?.onRecordingFinishing(id, thumb)
+        }
+        recorder.onFinishFailed = { [weak self] id in
+            self?.onRecordingFailed(id)
+        }
+        recorder.onFile = { [weak self] url, detail, screen, pendingID, thumb in
+            self?.deliverCapture(url, description: detail, screen: screen, pendingID: pendingID, thumbnailPNG: thumb)
         }
         recorder.onDemo = { [weak self] url in self?.editVideo(url) }
         recorder.onText = { [weak self] data in self?.readText(data: data) }
@@ -439,9 +451,15 @@ public final class CaptureStudio: NSObject, NSWindowDelegate, ObservableObject {
         show("Edit • " + url.lastPathComponent, .init(width: 900, height: 620), VideoEdit(app: self, url: url))
     }
 
-    func deliverCapture(_ url: URL, description: String, screen: NSScreen? = nil) {
+    func deliverCapture(
+        _ url: URL,
+        description: String,
+        screen: NSScreen? = nil,
+        pendingID: UUID? = nil,
+        thumbnailPNG: Data? = nil
+    ) {
         let item = RecentFile(url: url, description: description)
-        onCapture(url)
+        onCapture(url, pendingID, thumbnailPNG)
         ready(item, screen: screen)
     }
 }

@@ -456,8 +456,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             ),
             openSettings: { [weak self] in self?.settings?.showSettings(tab: .general) },
             anchor: { [weak self] in self?.statusItem?.button },
-            onCapture: { [weak self] url in
-                Task { await self?.model?.addCapture(url) }
+            onRecordingFinishing: { [weak self] id, thumb in
+                self?.model?.beginPendingRecording(id: id, thumbnailPNG: thumb)
+            },
+            onRecordingFailed: { [weak self] id in
+                self?.model?.cancelPendingRecording(id: id)
+            },
+            onCapture: { [weak self] url, pendingID, thumb in
+                Task { await self?.model?.addCapture(url, pendingID: pendingID, thumbnailPNG: thumb) }
             },
             onStatus: { [weak self] recording, detail in
                 guard let self else { return }

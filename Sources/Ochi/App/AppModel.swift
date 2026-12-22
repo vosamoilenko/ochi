@@ -63,6 +63,18 @@ final class AppModel {
         }
     }
 
+    struct PendingRecording: Identifiable, Equatable {
+        let id: UUID
+        let createdAt: Date
+        let thumbnail: NSImage?
+
+        static func == (lhs: PendingRecording, rhs: PendingRecording) -> Bool {
+            lhs.id == rhs.id && lhs.createdAt == rhs.createdAt && (lhs.thumbnail != nil) == (rhs.thumbnail != nil)
+        }
+    }
+
+    private(set) var pendingRecordings: [PendingRecording] = []
+
     var flashingClipIDs: Set<UUID> = []
 
     var failedClipIDs: Set<UUID> = []
@@ -1480,10 +1492,25 @@ final class AppModel {
 
     // MARK: Captures
 
-    func addCapture(_ url: URL) async {
+    func beginPendingRecording(id: UUID, thumbnailPNG: Data?) {
+        let image = thumbnailPNG.flatMap(NSImage.init(data:))
+        withAnimation(Motion.contentFade) {
+            pendingRecordings.removeAll { $0.id == id }
+            pendingRecordings.insert(PendingRecording(id: id, createdAt: Date(), thumbnail: image), at: 0)
+        }
+    }
+
+    func cancelPendingRecording(id: UUID) {
+        withAnimation(Motion.contentFade) {
+            pendingRecordings.removeAll { $0.id == id }
+        }
+    }
+
+    func addCapture(_ url: URL, pendingID: UUID? = nil, thumbnailPNG: Data? = nil) async {
         if Shrink.isVideo(url) {
-            await addRecording(url)
+            await addRecording(url, pendingID: pendingID, thumbnailPNG: thumbnailPNG)
         } else {
+            if let pendingID { cancelPendingRecording(id: pendingID) }
             await addScreenshot(url)
         }
     }
@@ -1528,13 +1555,23 @@ final class AppModel {
     }
 
     /// The shelf keeps a still and the path; the movie itself stays where it was saved.
-    func addRecording(_ url: URL) async {
+    func addRecording(_ url: URL, pendingID: UUID? = nil, thumbnailPNG: Data? = nil) async {
+        defer {
+            if let pendingID { cancelPendingRecording(id: pendingID) }
+        }
         guard let store else { return }
         do {
             let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
             var still: String?
-            if let blobs, let png = await Thumbnailer.png(fromVideo: url, maxPixel: BlobStore.thumbnailMaxPixel) {
-                still = try await blobs.store(thumbnail: png)
+            if let blobs {
+                let png: Data? = if let thumbnailPNG {
+                    thumbnailPNG
+                } else {
+                    await Thumbnailer.png(fromVideo: url, maxPixel: BlobStore.thumbnailMaxPixel)
+                }
+                if let png {
+                    still = try await blobs.store(thumbnail: png)
+                }
             }
             _ = try await store.capture(
                 .file(names: [url.lastPathComponent], urls: [url], byteSize: Int64(size)),
