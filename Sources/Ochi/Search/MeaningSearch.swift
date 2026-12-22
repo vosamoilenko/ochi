@@ -13,6 +13,7 @@ final class MeaningSearch {
     }
 
     private(set) var status: Status = .off
+    private(set) var hasDownloadedModel: Bool = false
 
     @ObservationIgnored private let model: SearchModel
     @ObservationIgnored private let index: SearchIndex
@@ -28,6 +29,10 @@ final class MeaningSearch {
             dimension: SearchModel.dimension,
             embed: { try await model.vector(for: $0) }
         )
+        Task { [weak self, model] in
+            let installed = await model.isInstalled
+            self?.hasDownloadedModel = installed
+        }
     }
 
     func setEnabled(_ enabled: Bool) {
@@ -46,6 +51,25 @@ final class MeaningSearch {
         }
     }
 
+    /// Cancels in-flight indexing and erases `search-vectors.bin` synchronously (awaited by `wipeAllData`).
+    func eraseIndex() async {
+        indexing?.cancel()
+        await indexing?.value
+        indexing = nil
+        latest = []
+        await index.erase()
+    }
+
+    /// Deletes the downloaded ~112 MB sentence model from disk while Meaning Search is off.
+    func removeModel() async {
+        setup?.cancel()
+        setup = nil
+        await eraseIndex()
+        await model.uninstall()
+        hasDownloadedModel = false
+        if status != .off { status = .off }
+    }
+
     private func install() async {
         if await !model.isInstalled { status = .downloading(0) }
         do {
@@ -54,6 +78,7 @@ final class MeaningSearch {
                 Task { @MainActor in self?.report(shown) }
             }
             guard !Task.isCancelled else { return }
+            hasDownloadedModel = true
             status = .ready
             if let latest { clipsChanged(latest) }
         } catch is CancellationError {
@@ -124,8 +149,8 @@ extension Clip {
         case .text, .code: text
         case .color: nil
         }
-        // The model reads the first 128 tokens; a longer prefix only costs memory.
-        let trimmed = text?.prefix(2_000).trimmingCharacters(in: .whitespacesAndNewlines)
+        // Multi-chunk embedding samples head, middle, and tail across up to 8,000 characters.
+        let trimmed = text?.prefix(8_000).trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.flatMap { $0.isEmpty ? nil : $0 }
     }
 }

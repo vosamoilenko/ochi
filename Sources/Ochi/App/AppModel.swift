@@ -1051,6 +1051,7 @@ final class AppModel {
         }
         _ = await blobs?.collectGarbage(keeping: [])
         _ = await annotationStore?.collectGarbage(keeping: [])
+        await meaning?.eraseIndex()
         realignSelection()
     }
 

@@ -329,6 +329,13 @@ struct SettingsView: View {
                 HStack(spacing: Token.Metric.base) {
                     if meaningProblem != nil {
                         ChipButton(title: "Try again") { meaning?.setEnabled(true) }
+                    } else if !preferences.meaningSearchEnabled, meaning?.hasDownloadedModel == true {
+                        ChipButton(title: "Remove model") {
+                            Task {
+                                await meaning?.removeModel()
+                                usage = await storageUsage()
+                            }
+                        }
                     }
                     Toggle("", isOn: $preferences.meaningSearchEnabled)
                         .labelsHidden()
