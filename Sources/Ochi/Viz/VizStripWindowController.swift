@@ -46,20 +46,26 @@ final class VizStripWindowController {
 
     let model: Model
 
+    private struct ScreenEntry {
+        let displayID: CGDirectDisplayID
+        let geometry: NotchGeometry
+        let screen: NSScreen
+    }
+
     private let session: TranscribeSession
     private var settings: VizSettings
     private let clock: FrameClock
-    private var panel: KeyPanel?
-    private var geometry: NotchGeometry?
-    private var screen: NSScreen?
+    private var entries: [ScreenEntry] = []
+    private var panels: [CGDirectDisplayID: KeyPanel] = [:]
     private var yieldsToPanel = false
+    private var yieldingPanelDisplayID: CGDirectDisplayID?
     private var showsMessage = false
     private var messageBeat: Task<Void, Never>?
     private var meter: MicMeter?
     var onVisibilityChanged: (() -> Void)?
     private var reportedVisibility = false
-    var videoFrame: CGRect? {
-        didSet { if videoFrame != oldValue && isVisible { show() } }
+    var videoFrames: [CGDirectDisplayID: CGRect] = [:] {
+        didSet { if videoFrames != oldValue && isVisible { apply() } }
     }
 
     init(
@@ -80,7 +86,15 @@ final class VizStripWindowController {
     }
 
     var isVisible: Bool {
-        ownsRun && content != nil && !yieldsToPanel && geometry != nil && screen != nil
+        entries.contains { isVisible(on: $0.displayID) }
+    }
+
+    private func isVisible(on displayID: CGDirectDisplayID) -> Bool {
+        guard ownsRun, content != nil else { return false }
+        if yieldsToPanel, yieldingPanelDisplayID == nil || yieldingPanelDisplayID == displayID {
+            return false
+        }
+        return true
     }
 
     private var content: VizStripContent? {
@@ -102,15 +116,25 @@ final class VizStripWindowController {
         apply()
     }
 
-    func panelExpanded(_ expanded: Bool) {
+    func panelExpanded(_ expanded: Bool, on displayID: CGDirectDisplayID? = nil) {
         yieldsToPanel = expanded
+        yieldingPanelDisplayID = expanded ? displayID : nil
+        apply()
+    }
+
+    func reframe(for screens: [(geometry: NotchGeometry, screen: NSScreen)]) {
+        entries = screens.map {
+            ScreenEntry(displayID: $0.screen.displayID, geometry: $0.geometry, screen: $0.screen)
+        }
         apply()
     }
 
     func reframe(for geometry: NotchGeometry?, screen: NSScreen?) {
-        self.geometry = geometry
-        self.screen = geometry == nil ? nil : screen
-        apply()
+        if let geometry, let screen {
+            reframe(for: [(geometry: geometry, screen: screen)])
+        } else {
+            reframe(for: [])
+        }
     }
 
     // MARK: Geometry
@@ -126,7 +150,7 @@ final class VizStripWindowController {
             width: width,
             height: height
         )
-        return Self.avoidingVideo(frame, video: videoFrame, screen: screen.frame)
+        return Self.avoidingVideo(frame, video: videoFrames[screen.displayID], screen: screen.frame)
     }
 
     static func avoidingVideo(_ frame: CGRect, video: CGRect?, screen: CGRect) -> CGRect {
@@ -153,13 +177,39 @@ final class VizStripWindowController {
         if let content { model.content = content }
         model.asksCancel = session.isAskingCancel && session.isRecording
         model.updateCaption(for: session.state)
-        if isVisible {
-            show()
-        } else {
-            hide()
+
+        let liveIDs = Set(entries.map(\.displayID))
+        for (id, panel) in panels where !liveIDs.contains(id) {
+            panel.orderOut(nil)
+            panels.removeValue(forKey: id)
         }
-        if reportedVisibility != isVisible {
-            reportedVisibility = isVisible
+
+        var clockHost: NSView?
+        for entry in entries {
+            if isVisible(on: entry.displayID) {
+                let panel = show(entry)
+                if clockHost == nil { clockHost = panel.contentView }
+            } else {
+                panels[entry.displayID]?.orderOutFading()
+            }
+        }
+
+        if let clockHost {
+            clock.attach(to: clockHost)
+            if session.isRecording && content == .audio {
+                clock.start()
+            } else {
+                clock.stop()
+            }
+        } else {
+            clock.attach(to: nil)
+            clock.stop()
+            if !ownsRun || content == nil { resetSession() }
+        }
+
+        let visibleNow = clockHost != nil
+        if reportedVisibility != visibleNow {
+            reportedVisibility = visibleNow
             onVisibilityChanged?()
         }
     }
@@ -176,57 +226,53 @@ final class VizStripWindowController {
         }
     }
 
-    private func hide() {
-        panel?.orderOutFading()
-        clock.stop()
-        if !ownsRun || content == nil { resetSession() }
-    }
-
     private func resetSession() {
         model.reset()
         meter = nil
     }
 
-    private func show() {
-        guard let geometry, let screen else { return }
-        let frame = stripFrame(geometry, screen: screen)
-        model.seam = geometry.recordingInset
-        model.corner = VizStrip.corner(settings: settings, metrics: geometry.metrics)
-        if panel == nil {
-            let panel = KeyPanel(
+    private func show(_ entry: ScreenEntry) -> KeyPanel {
+        let frame = stripFrame(entry.geometry, screen: entry.screen)
+        let seam = entry.geometry.recordingInset
+        let corner = VizStrip.corner(settings: settings, metrics: entry.geometry.metrics)
+        model.seam = seam
+        model.corner = corner
+        let panel: KeyPanel
+        if let existing = panels[entry.displayID] {
+            if existing.frame != frame { existing.setFrame(frame, display: true) }
+            (existing.contentView as? NSHostingView<VizStripView>)?.rootView = VizStripView(
+                model: model,
+                seam: seam,
+                corner: corner
+            )
+            panel = existing
+        } else {
+            let created = KeyPanel(
                 contentRect: frame,
                 styleMask: [.borderless, .nonactivatingPanel],
                 backing: .buffered,
                 defer: false
             )
-            panel.isFloatingPanel = true
-            panel.level = NotchWindowLevel.audio.value
-            panel.collectionBehavior = [
+            created.isFloatingPanel = true
+            created.level = NotchWindowLevel.audio.value
+            created.collectionBehavior = [
                 .canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle
             ]
-            panel.backgroundColor = .clear
-            panel.isOpaque = false
-            panel.hasShadow = false
-            panel.hidesOnDeactivate = false
-            panel.becomesKeyOnlyIfNeeded = true
-            panel.isMovable = false
-            panel.ignoresMouseEvents = true
-            let hosting = NSHostingView(rootView: VizStripView(model: model))
+            created.backgroundColor = .clear
+            created.isOpaque = false
+            created.hasShadow = false
+            created.hidesOnDeactivate = false
+            created.becomesKeyOnlyIfNeeded = true
+            created.isMovable = false
+            created.ignoresMouseEvents = true
+            let hosting = NSHostingView(rootView: VizStripView(model: model, seam: seam, corner: corner))
             hosting.frame = CGRect(origin: .zero, size: frame.size)
-            panel.contentView = hosting
-            self.panel = panel
-            // A `CADisplayLink` comes from a view, so the clock only gets a real one once there is a window.
-            clock.attach(to: hosting)
+            created.contentView = hosting
+            panels[entry.displayID] = created
+            panel = created
         }
-        if let panel {
-            if panel.frame != frame { panel.setFrame(frame, display: true) }
-            panel.orderFrontFading()
-        }
-        if session.isRecording && content == .audio {
-            clock.start()
-        } else {
-            clock.stop()
-        }
+        panel.orderFrontFading()
+        return panel
     }
 
     // MARK: Session
@@ -267,6 +313,11 @@ final class VizStripWindowController {
 
 struct VizStripView: View {
     let model: VizStripWindowController.Model
+    var seam: CGFloat? = nil
+    var corner: CGFloat? = nil
+
+    private var effectiveSeam: CGFloat { seam ?? model.seam }
+    private var effectiveCorner: CGFloat { corner ?? model.corner }
 
     var body: some View {
         let palette = model.settings.indicator == .waveform ? model.settings.palette.palette : VizPalette.notch
@@ -276,14 +327,14 @@ struct VizStripView: View {
                 env: model.env,
                 settings: model.settings,
                 content: model.content,
-                seam: model.seam,
-                corner: model.corner
+                seam: effectiveSeam,
+                corner: effectiveCorner
             )
             if !model.caption.isEmpty {
                 LiveCaption(text: model.caption)
                     .font(Token.Typo.bodyStrong)
                     .foregroundStyle(palette.ink(.ink))
-                    .padding(.horizontal, max(12, model.corner))
+                    .padding(.horizontal, max(12, effectiveCorner))
                     .frame(maxWidth: .infinity)
                     .frame(height: model.captionHeight, alignment: .top)
             }
@@ -292,8 +343,8 @@ struct VizStripView: View {
         .overlay { if model.asksCancel { cancelAsk } }
         .clipShape(
             UnevenRoundedRectangle(
-                bottomLeadingRadius: model.corner,
-                bottomTrailingRadius: model.corner,
+                bottomLeadingRadius: effectiveCorner,
+                bottomTrailingRadius: effectiveCorner,
                 style: .continuous
             )
         )
@@ -311,10 +362,10 @@ struct VizStripView: View {
         .font(.system(size: 9, weight: .semibold, design: .rounded))
         .lineLimit(1)
         .minimumScaleFactor(0.8)
-        .padding(.horizontal, model.corner)
+        .padding(.horizontal, effectiveCorner)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(.top, model.seam)
-        .background { palette.ink(.ground, 0.86).padding(.top, model.seam) }
+        .padding(.top, effectiveSeam)
+        .background { palette.ink(.ground, 0.86).padding(.top, effectiveSeam) }
     }
 }
 

@@ -34,9 +34,10 @@ public final class CaptureStudio: NSObject, NSWindowDelegate, ObservableObject {
     var tiles = [(UUID, FloatingPanel)]()
     var timers = [UUID: Task<Void, Never>]()
     var nextCursor = CursorAppearance()
-    var hud: FloatingPanel?
+    var huds = [CGDirectDisplayID: FloatingPanel]()
     var draw: DrawOverlay?
-    public var recordingControlsFrame: CGRect? { hud?.frame }
+    public var recordingControlsFrames: [CGDirectDisplayID: CGRect] { huds.mapValues(\.frame) }
+    public var recordingControlsFrame: CGRect? { huds.values.first?.frame }
     public var isRecordingLive: Bool { recorder.phase == .live }
     var toastPanel: FloatingPanel?
     var sharing: NSSharingServicePicker?
@@ -44,6 +45,7 @@ public final class CaptureStudio: NSObject, NSWindowDelegate, ObservableObject {
     private var directorRun: ObjectIdentifier?
     private var registeredDigits = Set<Int>()
     private var windowObserver: NSObjectProtocol?
+    private var screenObserver: NSObjectProtocol?
     private let hotkeys: Hotkeys
     let openSettings: () -> Void
     let anchor: () -> NSView?
@@ -123,6 +125,14 @@ public final class CaptureStudio: NSObject, NSWindowDelegate, ObservableObject {
             guard let window = note.object as? StudioOwned, window.occlusionState.contains(.visible) else { return }
             MainActor.assumeIsolated { self?.recorder.refreshExclusion() }
         }
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.recorder.isRecording else { return }
+                self.updateHUD()
+            }
+        }
         let files =
             (try? FileManager.default.contentsOfDirectory(at: Output.staging, includingPropertiesForKeys: nil))
             ?? []
@@ -150,6 +160,8 @@ public final class CaptureStudio: NSObject, NSWindowDelegate, ObservableObject {
 
     public func shutdown() {
         windowObserver.map(NotificationCenter.default.removeObserver)
+        screenObserver.map(NotificationCenter.default.removeObserver)
+        screenObserver = nil
         picker.cancel()
         closeDraw()
         watcher.stop()

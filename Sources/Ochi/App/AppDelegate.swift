@@ -44,7 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         installTranscription()
 
         let controller = NotchWindowController(model: model, preferences: preferences)
-        controller.recordingControlsFrame = { [weak studio] in studio?.recordingControlsFrame }
+        controller.recordingControlsFrames = { [weak studio] in studio?.recordingControlsFrames ?? [:] }
         // A drawing overlay is closed before a recording is asked about: its panel takes the key the tap lets through.
         controller.passesEscape = { [weak studio] in
             guard let studio else { return false }
