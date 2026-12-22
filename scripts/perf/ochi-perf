@@ -1,0 +1,807 @@
+#!/usr/bin/env python3
+"""Unified CLI to benchmark, stress-test, live-profile, and xctrace-instrument Ochi from every angle."""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+REPO_ROOT = SCRIPT_DIR.parent.parent
+
+
+def run_cmd(
+    cmd: list[str],
+    *,
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
+    capture: bool = False,
+    check: bool = False,
+) -> subprocess.CompletedProcess[str]:
+    merged_env = os.environ.copy()
+    if env:
+        merged_env.update(env)
+    return subprocess.run(
+        cmd,
+        cwd=str(cwd or REPO_ROOT),
+        env=merged_env,
+        capture_output=capture,
+        text=True,
+        check=check,
+    )
+
+
+def default_out_dir(prefix: str) -> Path:
+    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    d = REPO_ROOT / "build" / "perf" / f"{stamp}-{prefix}"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+# MARK: - doctor
+
+def cmd_doctor(_args: argparse.Namespace) -> int:
+    print("== Ochi Perf Doctor ==")
+    def sysctl(name: str) -> str:
+        p = run_cmd(["sysctl", "-n", name], capture=True)
+        return p.stdout.strip() if p.returncode == 0 else "?"
+
+    cpu = sysctl("machdep.cpu.brand_string")
+    cores = sysctl("hw.ncpu")
+    mem_gb = int(sysctl("hw.memsize") or "0") / 1_073_741_824
+    sw = run_cmd(["sw_vers", "-productVersion"], capture=True).stdout.strip()
+    swift_v = run_cmd(["swift", "--version"], capture=True).stdout.splitlines()[0] if shutil.which("swift") else "missing"
+    load = os.getloadavg()
+
+    print(f"CPU:      {cpu} ({cores} cores)")
+    print(f"Memory:   {mem_gb:.0f} GB")
+    print(f"macOS:    {sw}")
+    print(f"Swift:    {swift_v}")
+    print(f"Load avg: {load[0]:.2f}, {load[1]:.2f}, {load[2]:.2f}")
+
+    therm = run_cmd(["pmset", "-g", "therm"], capture=True).stdout
+    if "CPU_Speed_Limit" in therm:
+        for line in therm.splitlines():
+            if "CPU_Speed_Limit" in line or "Thermal" in line:
+                print(f"Thermal:  {line.strip()}")
+
+    lpm = run_cmd(["pmset", "-g"], capture=True).stdout
+    for line in lpm.splitlines():
+        if "lowpowermode" in line:
+            print(f"Power:    {line.strip()}")
+
+    print("\nProfiling tools:")
+    tools = [
+        ("xctrace", "/usr/bin/xctrace"),
+        ("footprint", "/usr/bin/footprint"),
+        ("sample", "/usr/bin/sample"),
+        ("leaks", "/usr/bin/leaks"),
+        ("heap", "/usr/bin/heap"),
+        ("vmmap", "/usr/bin/vmmap"),
+        ("ffmpeg", shutil.which("ffmpeg") or ""),
+        ("cargo", shutil.which("cargo") or ""),
+        ("pnpm", shutil.which("pnpm") or ""),
+    ]
+    for name, path in tools:
+        ok = bool(path) and os.path.exists(path)
+        print(f"  {'[OK]' if ok else '[MISSING]':10s} {name:10s} {path if ok else ''}")
+
+    ps = run_cmd(["ps", "-axo", "pid,pcpu,rss,time,comm"], capture=True).stdout
+    running = [ln.strip() for ln in ps.splitlines() if ln.rstrip().endswith("/Ochi") or ln.rstrip().endswith(" Ochi")]
+    print("\nRunning Ochi processes:")
+    if running:
+        for ln in running:
+            print(f"  {ln}")
+    else:
+        print("  (none)")
+    return 0
+
+
+# MARK: - bench & stress
+
+def run_swift_perf(suites: str, scale: str, out_json: Path, md_out: Path | None, html_out: Path | None) -> int:
+    out_json.parent.mkdir(parents=True, exist_ok=True)
+    jsonl_path = out_json.with_suffix(".jsonl")
+    if jsonl_path.exists():
+        jsonl_path.unlink()
+
+    env = {
+        "OCHI_PERF": "1",
+        "OCHI_PERF_SCALE": scale,
+        "OCHI_PERF_OUT": str(jsonl_path),
+    }
+    if suites:
+        env["OCHI_PERF_SUITES"] = suites
+
+    print(f"==> Running OchiPerf (-c release, scale={scale}, suites={suites or 'default'})")
+    proc = run_cmd(["swift", "test", "-c", "release", "--no-parallel", "--filter", "OchiPerf"], env=env)
+    if proc.returncode != 0:
+        return proc.returncode
+
+    merge_cmd = [
+        sys.executable,
+        str(SCRIPT_DIR / "report.py"),
+        "merge",
+        "--repo",
+        str(REPO_ROOT),
+        "--jsonl",
+        str(jsonl_path),
+        "--out",
+        str(out_json),
+    ]
+    if md_out:
+        merge_cmd += ["--md", str(md_out)]
+    if html_out:
+        merge_cmd += ["--html", str(html_out)]
+    run_cmd(merge_cmd, check=True)
+    return 0
+
+
+def cmd_bench(args: argparse.Namespace) -> int:
+    out_dir = default_out_dir("bench")
+    out_json = Path(args.out) if args.out else out_dir / "bench.json"
+    suites = ",".join(args.suites) if args.suites else ""
+    return run_swift_perf(
+        suites=suites,
+        scale=args.scale,
+        out_json=out_json,
+        md_out=Path(args.md) if args.md else out_json.with_suffix(".md"),
+        html_out=Path(args.html) if args.html else out_json.with_suffix(".html"),
+    )
+
+
+def cmd_stress(args: argparse.Namespace) -> int:
+    out_dir = default_out_dir("stress")
+    out_json = Path(args.out) if args.out else out_dir / "stress.json"
+    return run_swift_perf(
+        suites="stress",
+        scale=args.scale,
+        out_json=out_json,
+        md_out=out_json.with_suffix(".md"),
+        html_out=out_json.with_suffix(".html"),
+    )
+
+
+# MARK: - live profiler
+
+def parse_footprint(pid: int, raw_json_path: Path) -> dict[str, Any]:
+    proc = run_cmd(["/usr/bin/footprint", "-p", str(pid), "-j", str(raw_json_path)], capture=True)
+    if proc.returncode != 0 or not raw_json_path.exists():
+        # Fallback to text footprint
+        txt = run_cmd(["/usr/bin/footprint", "-p", str(pid)], capture=True).stdout
+        return {"rawTextPreview": txt[:2000]}
+
+    data = json.loads(raw_json_path.read_text(encoding="utf-8"))
+    procs = data.get("processes", [])
+    if not procs:
+        return {}
+    p = procs[0]
+    cats = p.get("categories", {})
+
+    def cat_dirty_mb(substr: str) -> float:
+        total = 0
+        for name, info in cats.items():
+            if substr.lower() in name.lower():
+                total += int(info.get("dirty", 0))
+        return round(total / 1_048_576.0, 2)
+
+    aux = p.get("auxiliary", {})
+    top_cats = sorted(
+        ((name, round(int(info.get("dirty", 0)) / 1_048_576.0, 2), info.get("region_count", 0)) for name, info in cats.items()),
+        key=lambda x: -x[1],
+    )[:12]
+
+    return {
+        "physFootprintMB": round(int(p.get("footprint", 0)) / 1_048_576.0, 2),
+        "peakMB": round(int(aux.get("phys_footprint_peak", p.get("footprint", 0))) / 1_048_576.0, 2),
+        "neuralPeakMB": round(int(aux.get("neural_peak", 0)) / 1_048_576.0, 2),
+        "graphicsMB": cat_dirty_mb("(graphics)"),
+        "mallocMB": cat_dirty_mb("Malloc"),
+        "imageIOMB": cat_dirty_mb("Image IO"),
+        "ioAcceleratorMB": cat_dirty_mb("IOAccelerator"),
+        "topCategories": [{"category": k, "dirtyMB": v, "regions": r} for k, v, r in top_cats],
+    }
+
+
+def parse_leaks(pid: int) -> dict[str, Any]:
+    proc = run_cmd(["/usr/bin/leaks", str(pid)], capture=True)
+    text = proc.stdout + "\n" + proc.stderr
+    m = re.search(r"(\d+)\s+leaks?\s+for\s+(\d+)\s+total\s+leaked\s+bytes", text)
+    if m:
+        return {"leakCount": int(m.group(1)), "leakedBytes": int(m.group(2))}
+    return {"leakCount": None, "note": text.strip().splitlines()[-1] if text.strip() else "unavailable"}
+
+
+def parse_sample(pid: int, seconds: int, out_file: Path) -> dict[str, Any]:
+    run_cmd(["/usr/bin/sample", str(pid), str(seconds), "-mayDie", "-file", str(out_file)], capture=True)
+    if not out_file.exists():
+        return {}
+    lines = out_file.read_text(encoding="utf-8", errors="replace").splitlines()
+    top_stack: list[dict[str, Any]] = []
+    ochi_frames: list[str] = []
+    in_top = False
+    for ln in lines:
+        if "Sort by top of stack" in ln:
+            in_top = True
+            continue
+        if in_top:
+            if not ln.strip() or ln.startswith("Binary Images:"):
+                in_top = False
+                continue
+            m = re.match(r"^\s*(.+?)\s+(\d+)\s*$", ln)
+            if m:
+                top_stack.append({"frame": m.group(1).strip(), "samples": int(m.group(2))})
+        if "(in Ochi)" in ln or "RenderBox" in ln or "AGXMetal" in ln:
+            if len(ochi_frames) < 25:
+                ochi_frames.append(ln.strip())
+    return {
+        "sampleFile": str(out_file),
+        "topOfStack": top_stack[:15],
+        "notableFrames": ochi_frames[:20],
+    }
+
+
+def sample_ps_timeseries(pid: int, duration: int) -> dict[str, Any]:
+    cpu_vals: list[float] = []
+    rss_vals: list[float] = []
+    threads = 0
+    for _ in range(max(1, duration)):
+        p = run_cmd(["ps", "-p", str(pid), "-o", "pcpu=,rss=,wq="], capture=True)
+        if p.returncode != 0 or not p.stdout.strip():
+            break
+        parts = p.stdout.strip().split()
+        if len(parts) >= 2:
+            try:
+                cpu_vals.append(float(parts[0]))
+                rss_vals.append(float(parts[1]) / 1024.0)
+            except ValueError:
+                pass
+        th = run_cmd(["ps", "-M", "-p", str(pid)], capture=True)
+        if th.returncode == 0:
+            threads = max(threads, max(0, len(th.stdout.splitlines()) - 1))
+        time.sleep(1.0)
+    return {
+        "samples": len(cpu_vals),
+        "avgCpuPct": round(sum(cpu_vals) / len(cpu_vals), 2) if cpu_vals else 0.0,
+        "maxCpuPct": round(max(cpu_vals), 2) if cpu_vals else 0.0,
+        "avgRssMB": round(sum(rss_vals) / len(rss_vals), 2) if rss_vals else 0.0,
+        "maxRssMB": round(max(rss_vals), 2) if rss_vals else 0.0,
+        "threads": threads,
+    }
+
+
+def ensure_release_app(no_build: bool) -> Path:
+    app_bin = REPO_ROOT / "build" / "Ochi.app" / "Contents" / "MacOS" / "Ochi"
+    if not no_build or not app_bin.exists():
+        print("==> Building release Ochi.app (--release --no-run)")
+        run_cmd(["./scripts/build.sh", "--release", "--no-run"], check=True)
+    return app_bin
+
+
+def cmd_live(args: argparse.Namespace) -> int:
+    out_dir = default_out_dir("live")
+    out_json = Path(args.out) if args.out else out_dir / "live.json"
+    out_json.parent.mkdir(parents=True, exist_ok=True)
+
+    if args.attach:
+        pid = args.attach
+        print(f"==> Profiling live Ochi PID {pid} (read-only, {args.duration}s)")
+        idle = sample_ps_timeseries(pid, args.duration)
+        fp = parse_footprint(pid, out_dir / "footprint.json")
+        smp = parse_sample(pid, min(4, max(2, args.duration // 2)), out_dir / "sample.txt")
+        lks = parse_leaks(pid)
+        payload = {
+            "mode": "attach",
+            "pid": pid,
+            "idle": idle,
+            "footprint": fp,
+            "sample": smp,
+            "leaks": lks,
+        }
+        out_json.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    app_bin = ensure_release_app(args.no_build)
+    cli_bin = REPO_ROOT / "build" / "Ochi.app" / "Contents" / "Helpers" / "ochi"
+    launch_metrics: dict[str, list[float]] = {}
+
+    # 1) Cold/warm launch runs in isolated fixture dirs
+    for run_idx in range(args.launch_runs):
+        tmp_dir = Path(tempfile.mkdtemp(prefix=f"ochi-perf-launch-{run_idx}-"))
+        probe_file = tmp_dir / "probe.json"
+        env = os.environ.copy()
+        env.update({
+            "NOTCH_STORE_DIR": str(tmp_dir),
+            "NOTCH_SEED_FIXTURE": "1",
+            "NOTCH_SEED_FIXTURE_COPIES": str(args.fixture_copies),
+            "NOTCH_START_EXPANDED": "1",
+            "NOTCH_PERF_PROBE": "1",
+            "NOTCH_PERF_FORMAT": "json",
+            "NOTCH_PERF_OUT": str(probe_file),
+        })
+        proc = subprocess.Popen([str(app_bin)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            time.sleep(2.5)
+            os.kill(proc.pid, signal.SIGUSR1)
+            for _ in range(20):
+                if probe_file.exists() and probe_file.stat().st_size > 10:
+                    break
+                time.sleep(0.1)
+            if probe_file.exists():
+                first_line = probe_file.read_text(encoding="utf-8").splitlines()[0]
+                report = json.loads(first_line)
+                for lbl in report.get("labels", []):
+                    if lbl["label"].startswith("launch."):
+                        launch_metrics.setdefault(lbl["label"], []).append(lbl["p50Ms"])
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    launch_summary = {
+        k: f"p50={sorted(v)[len(v)//2]:.1f}ms (runs={[round(x, 1) for x in v]})"
+        for k, v in sorted(launch_metrics.items())
+    }
+
+    # 2) Isolated soak + IPC hammer + footprint + sample + leaks
+    soak_dir = Path(tempfile.mkdtemp(prefix="ochi-perf-soak-"))
+    probe_file = soak_dir / "probe.json"
+    env = os.environ.copy()
+    env.update({
+        "NOTCH_STORE_DIR": str(soak_dir),
+        "NOTCH_SEED_FIXTURE": "1",
+        "NOTCH_SEED_FIXTURE_COPIES": str(args.fixture_copies),
+        "NOTCH_PERF_PROBE": "1",
+        "NOTCH_PERF_FORMAT": "json",
+        "NOTCH_PERF_OUT": str(probe_file),
+    })
+    print(f"==> Launching isolated release Ochi.app (fixture_copies={args.fixture_copies}, duration={args.duration}s)")
+    proc = subprocess.Popen([str(app_bin)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        time.sleep(2.5)
+        idle = sample_ps_timeseries(proc.pid, args.duration)
+
+        # Hammer CLI/IPC if socket exists
+        sock = soak_dir / "nclip.sock"
+        ipc_probe: dict[str, Any] = {"socketPresent": sock.exists()}
+        if sock.exists() and cli_bin.exists():
+            t0 = time.perf_counter()
+            ok = 0
+            for _ in range(25):
+                r = run_cmd([str(cli_bin), "list", "-n", "20"], env={"NOTCH_STORE_DIR": str(soak_dir)}, capture=True)
+                if r.returncode == 0:
+                    ok += 1
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            ipc_probe.update({"cliList25Ok": ok, "cliListAvgMs": round(elapsed_ms / 25.0, 2)})
+
+        os.kill(proc.pid, signal.SIGUSR1)
+        time.sleep(0.3)
+        probe_data = None
+        if probe_file.exists():
+            lines = [ln for ln in probe_file.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            if lines:
+                probe_data = json.loads(lines[-1])
+
+        fp = parse_footprint(proc.pid, out_dir / "footprint.json")
+        smp = parse_sample(proc.pid, 4, out_dir / "sample.txt")
+        lks = parse_leaks(proc.pid)
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        shutil.rmtree(soak_dir, ignore_errors=True)
+
+    payload = {
+        "mode": "isolated",
+        "fixtureCopies": args.fixture_copies,
+        "launch": launch_summary,
+        "idle": idle,
+        "ipc": ipc_probe,
+        "footprint": fp,
+        "sample": smp,
+        "leaks": lks,
+        "perfProbe": probe_data,
+    }
+    out_json.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    print(f"Wrote live profile: {out_json}")
+    print(f"  Footprint: {fp.get('physFootprintMB', '?')} MB (graphics {fp.get('graphicsMB', '?')} MB, peak {fp.get('peakMB', '?')} MB)")
+    print(f"  Idle CPU:  avg {idle.get('avgCpuPct', '?')}% / max {idle.get('maxCpuPct', '?')}% / threads {idle.get('threads', '?')}")
+    print(f"  Leaks:     {lks.get('leakCount', '?')} leaks ({lks.get('leakedBytes', 0)} bytes)")
+    return 0
+
+
+# MARK: - xctrace
+
+TEMPLATES = {
+    "time": "Time Profiler",
+    "alloc": "Allocations",
+    "hitches": "Animation Hitches",
+    "power": "Power Profiler",
+    "concurrency": "Swift Concurrency",
+    "metal": "Metal System Trace",
+}
+
+
+def cmd_trace(args: argparse.Namespace) -> int:
+    out_dir = Path(args.out_dir) if args.out_dir else default_out_dir("trace")
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    requested = list(TEMPLATES.keys()) if args.template == "all" else [t.strip() for t in args.template.split(",")]
+    summaries: list[dict[str, Any]] = []
+
+    target_pid = args.attach
+    launched: subprocess.Popen[bytes] | None = None
+    soak_dir: Path | None = None
+
+    if not target_pid:
+        app_bin = ensure_release_app(args.no_build)
+        soak_dir = Path(tempfile.mkdtemp(prefix="ochi-perf-trace-"))
+        env = os.environ.copy()
+        env.update({
+            "NOTCH_STORE_DIR": str(soak_dir),
+            "NOTCH_SEED_FIXTURE": "1",
+            "NOTCH_SEED_FIXTURE_COPIES": str(args.fixture_copies),
+            "NOTCH_START_EXPANDED": "1",
+            "NOTCH_PERF_PROBE": "1",
+        })
+        launched = subprocess.Popen([str(app_bin)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(2.5)
+        target_pid = launched.pid
+
+    try:
+        for key in requested:
+            tpl = TEMPLATES.get(key, key)
+            trace_file = out_dir / f"{key}.trace"
+            if trace_file.exists():
+                shutil.rmtree(trace_file)
+            print(f"==> Recording xctrace [{tpl}] on PID {target_pid} for {args.duration}s")
+            rec = run_cmd(
+                [
+                    "xcrun",
+                    "xctrace",
+                    "record",
+                    "--template",
+                    tpl,
+                    "--attach",
+                    str(target_pid),
+                    "--time-limit",
+                    f"{args.duration}s",
+                    "--no-prompt",
+                    "--output",
+                    str(trace_file),
+                ],
+                capture=True,
+            )
+            if rec.returncode != 0:
+                print(f"  WARN: xctrace [{tpl}] exited {rec.returncode}: {rec.stderr.strip()[:240]}")
+                continue
+            summary_json = out_dir / f"{key}.summary.json"
+            run_cmd([sys.executable, str(SCRIPT_DIR / "parse_xctrace.py"), str(trace_file), "--out", str(summary_json)], check=True)
+            summaries.append(json.loads(summary_json.read_text(encoding="utf-8")))
+            print(f"  Saved {trace_file.name} -> {summary_json.name}")
+    finally:
+        if launched:
+            launched.terminate()
+            try:
+                launched.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                launched.kill()
+        if soak_dir:
+            shutil.rmtree(soak_dir, ignore_errors=True)
+
+    combined = out_dir / "traces.json"
+    combined.write_text(json.dumps(summaries, indent=2) + "\n", encoding="utf-8")
+    print(f"Wrote trace summaries: {combined}")
+    return 0
+
+
+# MARK: - rust / windows core
+
+def cmd_rust(args: argparse.Namespace) -> int:
+    out_dir = default_out_dir("rust")
+    out_json = Path(args.out) if args.out else out_dir / "rust.json"
+    out_json.parent.mkdir(parents=True, exist_ok=True)
+    crate_dir = REPO_ROOT / "windows" / "crates" / "ochi-core"
+    if args.ssh:
+        remote = f"/tmp/ochi-core-perf-{os.getpid()}"
+        print(f"==> Offloading Rust ochi-core release benchmark to {args.ssh}:{remote}")
+        run_cmd(["ssh", args.ssh, f"rm -rf {remote} && mkdir -p {remote}"], check=True)
+        run_cmd(["rsync", "-az", "--exclude", "target", f"{crate_dir}/", f"{args.ssh}:{remote}/"], check=True)
+        remote_out = f"{remote}/rust-perf.json"
+        cmd = (
+            f'export PATH="$HOME/.cargo/bin:$PATH" && cd {remote} && '
+            f'cargo run --release --example perf_bench -- {remote_out}'
+        )
+        proc = run_cmd(["ssh", args.ssh, cmd])
+        if proc.returncode == 0:
+            run_cmd(["scp", "-q", f"{args.ssh}:{remote_out}", str(out_json)], check=True)
+            print(f"Wrote Rust perf report (from {args.ssh}): {out_json}")
+        run_cmd(["ssh", args.ssh, f"rm -rf {remote}"])
+        return proc.returncode
+
+    print(f"==> Running Rust ochi-core release benchmark ({crate_dir})")
+    proc = run_cmd(["cargo", "run", "--release", "--example", "perf_bench", "--", str(out_json)], cwd=crate_dir)
+    if proc.returncode != 0:
+        print("WARN: local cargo run failed (check rustc >= 1.85 or pass --ssh <host>)", file=sys.stderr)
+        return proc.returncode
+    print(f"Wrote Rust perf report: {out_json}")
+    return 0
+
+
+# MARK: - compare & ab
+
+def cmd_compare(args: argparse.Namespace) -> int:
+    cmd = [
+        sys.executable,
+        str(SCRIPT_DIR / "report.py"),
+        "compare",
+        args.baseline,
+        args.candidate,
+        "--threshold",
+        str(args.threshold),
+    ]
+    if args.out:
+        cmd += ["--out", args.out]
+    if args.md:
+        cmd += ["--md", args.md]
+    if args.html:
+        cmd += ["--html", args.html]
+    if args.fail_on_regression:
+        cmd.append("--fail-on-regression")
+    return run_cmd(cmd).returncode
+
+
+def cmd_ab(args: argparse.Namespace) -> int:
+    out_dir = Path(args.out_dir) if args.out_dir else default_out_dir("ab")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    results: list[Path] = []
+
+    for label, ref in (("baseline", args.ref_a), ("candidate", args.ref_b)):
+        wt = Path(tempfile.mkdtemp(prefix=f"ochi-ab-{label}-"))
+        shutil.rmtree(wt)
+        print(f"==> Preparing worktree for {label} ({ref})")
+        run_cmd(["git", "worktree", "add", "--detach", str(wt), ref], check=True)
+        try:
+            if not (wt / "Perf" / "OchiPerf").exists():
+                print(f"  Overlaying Perf/OchiPerf harness onto {ref} for apples-to-apples comparison")
+                shutil.copytree(REPO_ROOT / "Perf" / "OchiPerf", wt / "Perf" / "OchiPerf")
+                pkg = (wt / "Package.swift").read_text(encoding="utf-8")
+                if 'name: "OchiPerf"' not in pkg:
+                    target_snippet = """        .testTarget(
+            name: "OchiPerf",
+            dependencies: [
+                "Ochi", "OchiWire", "OchiCLI", "CaptureCore", "CaptureStudio", "OchiEyes",
+                .product(name: "AnnotationCore", package: "AnnotationTools"),
+                .product(name: "AnnotationEditor", package: "AnnotationTools"),
+                .product(name: "AnnotationRender", package: "AnnotationTools"),
+                .product(name: "AnnotationTools", package: "AnnotationTools"),
+                .product(name: "AnnotationUI", package: "AnnotationTools"),
+            ],
+            path: "Perf/OchiPerf",
+            swiftSettings: [.swiftLanguageMode(.v6)]
+        ),
+    ]
+)"""
+                    pkg = pkg.replace("    ]\n)", target_snippet, 1)
+                    (wt / "Package.swift").write_text(pkg, encoding="utf-8")
+                # Also overlay PerfProbe if older ref lacks PerfProcessSnapshot
+                probe_src = (wt / "Sources" / "Ochi" / "Debug" / "PerfProbe.swift").read_text(encoding="utf-8")
+                if "PerfProcessSnapshot" not in probe_src:
+                    shutil.copy2(REPO_ROOT / "Sources" / "Ochi" / "Debug" / "PerfProbe.swift", wt / "Sources" / "Ochi" / "Debug" / "PerfProbe.swift")
+
+            jsonl = out_dir / f"{label}.jsonl"
+            out_json = out_dir / f"{label}.json"
+            env = {
+                "OCHI_PERF": "1",
+                "OCHI_PERF_SCALE": args.scale,
+                "OCHI_PERF_OUT": str(jsonl),
+                "OCHI_PERF_SUITES": args.suites,
+            }
+            print(f"==> Running OchiPerf on {label} ({ref})")
+            run_cmd(["swift", "test", "-c", "release", "--no-parallel", "--filter", "OchiPerf"], cwd=wt, env=env, check=True)
+            run_cmd(
+                [
+                    sys.executable,
+                    str(SCRIPT_DIR / "report.py"),
+                    "merge",
+                    "--repo",
+                    str(wt),
+                    "--jsonl",
+                    str(jsonl),
+                    "--out",
+                    str(out_json),
+                ],
+                check=True,
+            )
+            results.append(out_json)
+        finally:
+            run_cmd(["git", "worktree", "remove", "--force", str(wt)])
+
+    return run_cmd([
+        sys.executable,
+        str(SCRIPT_DIR / "report.py"),
+        "compare",
+        str(results[0]),
+        str(results[1]),
+        "--threshold",
+        str(args.threshold),
+        "--out",
+        str(out_dir / "compare.json"),
+        "--md",
+        str(out_dir / "compare.md"),
+        "--html",
+        str(out_dir / "compare.html"),
+    ]).returncode
+
+
+# MARK: - all
+
+def cmd_all(args: argparse.Namespace) -> int:
+    out_dir = Path(args.out_dir) if args.out_dir else default_out_dir("full")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cmd_doctor(args)
+
+    bench_jsonl = out_dir / "bench.jsonl"
+    env = {
+        "OCHI_PERF": "1",
+        "OCHI_PERF_SCALE": args.scale,
+        "OCHI_PERF_OUT": str(bench_jsonl),
+        "OCHI_PERF_SUITES": "all",
+    }
+    print(f"\n==> [1/3] Running full OchiPerf + Stress suites (scale={args.scale})")
+    run_cmd(["swift", "test", "-c", "release", "--no-parallel", "--filter", "OchiPerf"], env=env, check=True)
+
+    print("\n==> [2/3] Running Live Ochi.app profiler")
+    live_json = out_dir / "live.json"
+    live_args = argparse.Namespace(
+        attach=None,
+        fixture_copies=args.fixture_copies,
+        duration=args.duration,
+        launch_runs=2,
+        no_build=args.no_build,
+        out=str(live_json),
+    )
+    cmd_live(live_args)
+
+    trace_jsons: list[str] = []
+    if not args.skip_trace:
+        print("\n==> [3/3] Running Instruments xctrace (time, hitches)")
+        trace_dir = out_dir / "traces"
+        trace_args = argparse.Namespace(
+            template="time,hitches",
+            duration=min(10, args.duration),
+            attach=None,
+            fixture_copies=args.fixture_copies,
+            no_build=True,
+            out_dir=str(trace_dir),
+        )
+        cmd_trace(trace_args)
+        for p in sorted(trace_dir.glob("*.summary.json")):
+            trace_jsons.append(str(p))
+
+    merge_cmd = [
+        sys.executable,
+        str(SCRIPT_DIR / "report.py"),
+        "merge",
+        "--repo",
+        str(REPO_ROOT),
+        "--jsonl",
+        str(bench_jsonl),
+        "--live",
+        str(live_json),
+        "--out",
+        str(out_dir / "report.json"),
+        "--md",
+        str(out_dir / "report.md"),
+        "--html",
+        str(out_dir / "report.html"),
+    ]
+    for tj in trace_jsons:
+        merge_cmd += ["--trace", tj]
+    run_cmd(merge_cmd, check=True)
+    print(f"\nDone! Reports in {out_dir}")
+    print(f"  JSON: {out_dir / 'report.json'}")
+    print(f"  MD:   {out_dir / 'report.md'}")
+    print(f"  HTML: {out_dir / 'report.html'}")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="ochi-perf", description="All-sides performance toolkit for Ochi.")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    s_doc = sub.add_parser("doctor", help="Inspect host hardware, thermal state, and profiling tools.")
+    s_doc.set_defaults(func=cmd_doctor)
+
+    s_b = sub.add_parser("bench", help="Run OchiPerf Swift release micro & macro benchmarks.")
+    s_b.add_argument("suites", nargs="*", help="Subset: search store clipboard code images capture eyes ipc model stress all")
+    s_b.add_argument("--scale", choices=["quick", "standard", "hard"], default="standard")
+    s_b.add_argument("--out")
+    s_b.add_argument("--md")
+    s_b.add_argument("--html")
+    s_b.set_defaults(func=cmd_bench)
+
+    s_s = sub.add_parser("stress", help="Run scale-cliff, memory-soak, and socket-churn torture tests.")
+    s_s.add_argument("--scale", choices=["quick", "standard", "hard"], default="standard")
+    s_s.add_argument("--out")
+    s_s.set_defaults(func=cmd_stress)
+
+    s_l = sub.add_parser("live", help="Profile release Ochi.app (launch, idle CPU, footprint, sample, leaks, PerfProbe).")
+    s_l.add_argument("--attach", type=int, help="Attach read-only to an already-running Ochi PID")
+    s_l.add_argument("--fixture-copies", type=int, default=8)
+    s_l.add_argument("--duration", type=int, default=10)
+    s_l.add_argument("--launch-runs", type=int, default=3)
+    s_l.add_argument("--no-build", action="store_true")
+    s_l.add_argument("--out")
+    s_l.set_defaults(func=cmd_live)
+
+    s_t = sub.add_parser("trace", help="Record & parse Xcode Instruments (.trace) via xctrace.")
+    s_t.add_argument("--template", default="time", help="time|alloc|hitches|power|concurrency|metal|all or comma list")
+    s_t.add_argument("--duration", type=int, default=10)
+    s_t.add_argument("--attach", type=int)
+    s_t.add_argument("--fixture-copies", type=int, default=8)
+    s_t.add_argument("--no-build", action="store_true")
+    s_t.add_argument("--out-dir")
+    s_t.set_defaults(func=cmd_trace)
+
+    s_r = sub.add_parser("rust", help="Run Rust ochi-core release benchmark suite.")
+    s_r.add_argument("--out")
+    s_r.add_argument("--ssh", help="Optional SSH host to offload cargo build/run (e.g. ubuntu)")
+    s_r.set_defaults(func=cmd_rust)
+
+    s_c = sub.add_parser("compare", help="Compare two perf JSON reports with regression detection.")
+    s_c.add_argument("baseline")
+    s_c.add_argument("candidate")
+    s_c.add_argument("--threshold", type=float, default=10.0)
+    s_c.add_argument("--out")
+    s_c.add_argument("--md")
+    s_c.add_argument("--html")
+    s_c.add_argument("--fail-on-regression", action="store_true")
+    s_c.set_defaults(func=cmd_compare)
+
+    s_ab = sub.add_parser("ab", help="Automated git worktree A/B benchmark between two refs.")
+    s_ab.add_argument("ref_a", help="Baseline git ref (e.g. origin/main)")
+    s_ab.add_argument("ref_b", help="Candidate git ref (e.g. feat/10x-improvements)")
+    s_ab.add_argument("--suites", default="search,store,clipboard,code,images,capture,eyes,ipc,model")
+    s_ab.add_argument("--scale", choices=["quick", "standard", "hard"], default="quick")
+    s_ab.add_argument("--threshold", type=float, default=10.0)
+    s_ab.add_argument("--out-dir")
+    s_ab.set_defaults(func=cmd_ab)
+
+    s_all = sub.add_parser("all", help="Run full end-to-end perf audit (bench + stress + live + xctrace + HTML report).")
+    s_all.add_argument("--scale", choices=["quick", "standard", "hard"], default="standard")
+    s_all.add_argument("--fixture-copies", type=int, default=8)
+    s_all.add_argument("--duration", type=int, default=10)
+    s_all.add_argument("--no-build", action="store_true")
+    s_all.add_argument("--skip-trace", action="store_true")
+    s_all.add_argument("--out-dir")
+    s_all.set_defaults(func=cmd_all)
+
+    return p
+
+
+def main() -> int:
+    parser = build_parser()
+    args = parser.parse_args()
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
