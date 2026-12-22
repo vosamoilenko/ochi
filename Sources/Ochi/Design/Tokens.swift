@@ -204,13 +204,13 @@ extension Token {
         static let edgeFade: CGFloat = 16
 
         static let settingsWidth: CGFloat = 460
-        static let settingsSidebarWidth: CGFloat = 128
-        static let settingsShellWidth: CGFloat = 608
+        static let settingsSidebarWidth: CGFloat = 138
+        static let settingsShellWidth: CGFloat = 700
         static let settingsGroupRadius: CGFloat = 10
         static let settingsGroupInset: CGFloat = 14
         static let settingsPadding: CGFloat = 20
-        static let settingsMaxHeight: CGFloat = 560
-        static let settingsMinScrollHeight: CGFloat = 220
+        static let settingsMaxHeight: CGFloat = 610
+        static let settingsMinScrollHeight: CGFloat = 230
         static let settingsScrollFade: CGFloat = 44
         static let settingsTitlebarInset: CGFloat = 14
         static let settingsSectionGap: CGFloat = 16

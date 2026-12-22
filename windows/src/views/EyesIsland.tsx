@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { onEvent, setShelfOpen } from "../lib/tauri";
-import type { EyesRenderState } from "../types/ochi";
+import { getSettings, onEvent, setShelfOpen } from "../lib/tauri";
+import type { AppSettings, EyesRenderState } from "../types/ochi";
 
 const INITIAL_EYES: EyesRenderState = {
   visible: true,
@@ -14,15 +14,22 @@ const INITIAL_EYES: EyesRenderState = {
 
 export function EyesIsland() {
   const [eyes, setEyes] = useState<EyesRenderState>(INITIAL_EYES);
+  const [eyeSize, setEyeSize] = useState(0.52);
   const hoverTimer = useRef<number | null>(null);
 
   useEffect(() => {
+    void getSettings().then((s) => setEyeSize(s.eyesSize)).catch(() => {});
     let unlisten: (() => void) | undefined;
+    let unSettings: (() => void) | undefined;
     onEvent<EyesRenderState>("ochi://eyes-frame", (frame) => setEyes(frame)).then((fn) => {
       unlisten = fn;
     });
+    onEvent<AppSettings>("ochi://settings-changed", (s) => setEyeSize(s.eyesSize)).then((fn) => {
+      unSettings = fn;
+    });
     return () => {
       unlisten?.();
+      unSettings?.();
       if (hoverTimer.current) window.clearTimeout(hoverTimer.current);
     };
   }, []);
@@ -31,9 +38,11 @@ export function EyesIsland() {
     return null;
   }
 
-  const eyeHeight = Math.max(2.2, 13 * (1 - eyes.blink * 0.86));
-  const leftWidth = 13.4 - eyes.headYaw * 3.2;
-  const rightWidth = 13.4 + eyes.headYaw * 3.2;
+  const baseHeight = Math.max(6, Math.min(20, 22 * eyeSize));
+  const eyeHeight = Math.max(2.2, baseHeight * (1 - eyes.blink * 0.86));
+  const baseWidth = baseHeight * 1.05;
+  const leftWidth = baseWidth - eyes.headYaw * 3.2;
+  const rightWidth = baseWidth + eyes.headYaw * 3.2;
   const offsetX = eyes.gazeX * 5.2;
   const offsetY = eyes.gazeY * 3.2;
   const isRecording = eyes.mood === "recording";

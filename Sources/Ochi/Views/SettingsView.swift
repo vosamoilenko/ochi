@@ -2,12 +2,14 @@ import AVFoundation
 import AppKit
 import CaptureCore
 import CaptureStudio
+import OchiEyes
 import SwiftUI
 import UniformTypeIdentifiers
 
 struct SettingsView: View {
     enum Tab: String, CaseIterable, Identifiable {
         case general
+        case appearance
         case shortcuts
         case capture
         case dictation
@@ -17,6 +19,7 @@ struct SettingsView: View {
         var label: String {
             switch self {
             case .general: "General"
+            case .appearance: "Appearance"
             case .shortcuts: "Shortcuts"
             case .capture: "Capture"
             case .dictation: "Dictation"
@@ -26,6 +29,7 @@ struct SettingsView: View {
         var symbol: String {
             switch self {
             case .general: "gearshape"
+            case .appearance: "circle.lefthalf.filled"
             case .shortcuts: "command"
             case .capture: "camera.viewfinder"
             case .dictation: "waveform"
@@ -128,6 +132,9 @@ struct SettingsView: View {
     @State private var isVaultEraseArmed = false
     @State private var dictationDevices: [AudioObjects.InputDevice] = []
     @State private var recordingMicDevices: [AVCaptureDevice] = []
+    @State private var appearanceSurface: AppearanceSurface = .eyes
+    @State private var showGlassFineControls = false
+    @State private var showDictationFineControls = false
 
     var body: some View {
         SettingsShell {
@@ -140,6 +147,11 @@ struct SettingsView: View {
         } head: {
             if navigation.tab == .shortcuts {
                 keyboard
+            } else if navigation.tab == .appearance {
+                AppearanceFocusHead(
+                    preferences: preferences,
+                    surface: $appearanceSurface
+                )
             }
         } content: {
             VStack(alignment: .leading, spacing: Token.Metric.settingsGroupGap) {
@@ -151,6 +163,8 @@ struct SettingsView: View {
                     privacyAndSecrets
                     storage
                     about
+                case .appearance:
+                    appearanceContent
                 case .shortcuts:
                     if secureInputActive {
                         secureInputWarning
@@ -516,6 +530,259 @@ struct SettingsView: View {
                     .textSelection(.enabled)
             }
         }
+    }
+
+    // MARK: Appearance
+
+    private var appearanceContent: some View {
+        VStack(alignment: .leading, spacing: Token.Metric.base * 3) {
+            switch appearanceSurface {
+            case .eyes:
+                appearanceEyes
+            case .shelf:
+                appearanceShelf
+            case .glass:
+                appearanceGlass
+            case .dictation:
+                appearanceDictationIndicator
+            }
+
+            Text(appearanceSurface.hint)
+                .font(Token.Typo.detail)
+                .foregroundStyle(Token.Palette.fogLow)
+                .padding(.horizontal, Token.Metric.settingsGroupInset)
+        }
+    }
+
+    private var appearanceEyes: some View {
+        SettingsSection(title: "Notch Eyes") {
+            SettingsRow(
+                label: "Show notch eyes",
+                detail: "Draws the animated face beside the notch when the shelf is closed."
+            ) {
+                Toggle("", isOn: $preferences.eyes.isEnabled)
+                    .labelsHidden()
+                    .toggleStyle(NotchSwitchStyle())
+            }
+
+            RowDivider()
+
+            SettingsRow(
+                label: "Placement",
+                detail: "Single wing beside the cutout, or split one eye per side."
+            ) {
+                GlassSegmented(
+                    options: WingSide.allCases,
+                    title: { $0.label },
+                    selection: $preferences.eyes.wingSide
+                )
+            }
+            .disabled(!preferences.eyes.isEnabled)
+
+            RowDivider()
+
+            SettingsSlider(
+                label: "Eye size",
+                detail: "Height of the eyes inside the notch band.",
+                value: $preferences.eyes.eyeSize,
+                range: EyesAppearance.eyeSizeRange,
+                format: "%.2f",
+                step: 0.02
+            )
+            .disabled(!preferences.eyes.isEnabled)
+
+            RowDivider()
+
+            SettingsRow(
+                label: "Follow pointer",
+                detail: "Eyes track the cursor across your displays."
+            ) {
+                Toggle("", isOn: $preferences.eyes.followsPointer)
+                    .labelsHidden()
+                    .toggleStyle(NotchSwitchStyle())
+            }
+            .disabled(!preferences.eyes.isEnabled)
+
+            RowDivider()
+
+            SettingsRow(
+                label: "Sleep when idle",
+                detail: "Closes and dims the eyes when the Mac sits quiet."
+            ) {
+                Toggle("", isOn: $preferences.eyes.sleepEnabled)
+                    .labelsHidden()
+                    .toggleStyle(NotchSwitchStyle())
+            }
+            .disabled(!preferences.eyes.isEnabled)
+        }
+    }
+
+    private var appearanceShelf: some View {
+        SettingsSection(title: "Shelf & Cards") {
+            SettingsSlider(
+                label: "Card size",
+                detail: "Scales clip cards and the expanded shelf height.",
+                value: $preferences.shelf.cardScale,
+                range: ShelfSettings.cardScaleRange,
+                format: "%.2f",
+                step: 0.02
+            )
+
+            RowDivider()
+
+            SettingsRow(
+                label: "Frame style",
+                detail: "Print places the app badge on a bright mat under each card."
+            ) {
+                GlassSegmented(
+                    options: ShelfSettings.FrameStyle.allCases,
+                    title: { $0.label },
+                    selection: $preferences.shelf.frameStyle
+                )
+            }
+
+            RowDivider()
+
+            SettingsRow(
+                label: "Image fit",
+                detail: "How screenshots and copied images fill their card."
+            ) {
+                GlassSegmented(
+                    options: ShelfSettings.ImageFit.allCases,
+                    title: { $0.label },
+                    selection: $preferences.shelf.imageFit
+                )
+            }
+
+            RowDivider()
+
+            SettingsRow(
+                label: "Code theme",
+                detail: "Syntax highlight palette for detected code clips."
+            ) {
+                GlassSegmented(
+                    options: ShelfSettings.CodeTheme.allCases,
+                    title: { $0.label },
+                    selection: $preferences.shelf.codeTheme
+                )
+            }
+        }
+    }
+
+    private var appearanceGlass: some View {
+        SettingsSection(title: "Shell Glass") {
+            SettingsRow(
+                label: "Material",
+                detail: "Liquid Glass translucency behind the clipboard shelf."
+            ) {
+                GlassSegmented(
+                    options: GlassSettings.Material.allCases,
+                    title: { $0.label },
+                    selection: $preferences.glass.material
+                )
+            }
+
+            RowDivider()
+
+            SettingsRow(
+                label: "Tint",
+                detail: "Subtle color wash applied over the glass material."
+            ) {
+                GlassSegmented(
+                    options: GlassSettings.Tint.allCases,
+                    title: { $0.label },
+                    selection: $preferences.glass.tint
+                )
+            }
+            .disabled(preferences.glass.material == .off)
+
+            RowDivider()
+
+            fineControlsToggle(isExpanded: $showGlassFineControls)
+
+            if showGlassFineControls {
+                RowDivider()
+
+                SettingsSlider(
+                    label: "Corner radius",
+                    detail: "Roundness of the expanded clipboard shelf.",
+                    value: $preferences.glass.cornerRadius,
+                    range: GlassSettings.radiusRange,
+                    format: "%.0f pt",
+                    step: 1
+                )
+
+                RowDivider()
+
+                SettingsSlider(
+                    label: "Rim highlight",
+                    detail: "Brightness of the glass edge stroke.",
+                    value: $preferences.glass.rimStrength,
+                    range: GlassSettings.rimRange,
+                    format: "%.2f",
+                    step: 0.02
+                )
+                .disabled(preferences.glass.material == .off)
+            }
+        }
+    }
+
+    private var appearanceDictationIndicator: some View {
+        SettingsSection(title: "Dictation Indicator") {
+            SettingsRow(
+                label: "Style",
+                detail: "Visual shown at the notch while recording speech."
+            ) {
+                GlassSegmented(
+                    options: VizIndicator.allCases,
+                    title: { $0.title },
+                    selection: $preferences.viz.indicator
+                )
+            }
+
+            RowDivider()
+
+            VizPaletteChooser(selection: $preferences.viz.palette)
+
+            RowDivider()
+
+            fineControlsToggle(isExpanded: $showDictationFineControls)
+
+            if showDictationFineControls {
+                RowDivider()
+
+                SettingsSlider(
+                    label: "Wave height",
+                    detail: "Vertical travel of the dictation visualizer.",
+                    value: $preferences.viz.height,
+                    range: VizSettings.heightRange,
+                    format: "%.0f pt",
+                    step: 2
+                )
+            }
+        }
+    }
+
+    private func fineControlsToggle(isExpanded: Binding<Bool>) -> some View {
+        Button {
+            withAnimation(Motion.hoverOverlay) {
+                isExpanded.wrappedValue.toggle()
+            }
+        } label: {
+            HStack(spacing: Token.Metric.base * 1.5) {
+                Image(systemName: isExpanded.wrappedValue ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Token.Palette.amberPin)
+                    .frame(width: 12)
+                Text("Fine controls")
+                    .font(Token.Typo.control)
+                    .foregroundStyle(Token.Palette.ashMid)
+                Spacer()
+            }
+            .padding(.vertical, Token.Metric.base)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: Shortcuts

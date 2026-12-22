@@ -1,9 +1,11 @@
 import SwiftUI
 
-enum VizIndicator: String, Codable, Sendable, CaseIterable {
+enum VizIndicator: String, Codable, Sendable, CaseIterable, Identifiable {
     case exposure
     case eyes
     case waveform
+
+    var id: String { rawValue }
 
     var title: String {
         switch self {

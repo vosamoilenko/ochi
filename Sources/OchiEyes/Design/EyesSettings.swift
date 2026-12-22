@@ -4,15 +4,15 @@ import SwiftUI
 ///
 /// Not a pair of booleans: the three arrangements are exclusive, and `both` is not "left and
 /// right at once" — it splits the pair one eye per wing, which neither single-sided case does.
-enum WingSide: String, Codable, CaseIterable, Identifiable, Sendable {
+public enum WingSide: String, Codable, CaseIterable, Identifiable, Sendable {
     case left
     case right
     case both
 
-    var id: String { rawValue }
+    public var id: String { rawValue }
 
     /// The label on the segmented control.
-    var label: String {
+    public var label: String {
         switch self {
         case .left: "Left"
         case .right: "Right"

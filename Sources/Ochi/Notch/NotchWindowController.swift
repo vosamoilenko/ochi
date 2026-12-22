@@ -24,7 +24,7 @@ final class NotchWindowController {
     )
     private var pill: TranscribePillController?
     private var viz: VizStripWindowController?
-    private let eyes = OchiEyesHost()
+    private let eyes: OchiEyesHost
     private var pillVisible = false
     private let hoverKeys = HoverKeyTap()
     private let gestures = ModifierGestureTap()
@@ -49,6 +49,7 @@ final class NotchWindowController {
     init(model: AppModel, preferences: Preferences = .shared) {
         self.model = model
         self.preferences = preferences
+        self.eyes = OchiEyesHost(appearance: preferences.eyes)
     }
 
     // MARK: Lifecycle
@@ -71,6 +72,7 @@ final class NotchWindowController {
         observePresentation()
         observeShelfHeight()
         observeNotchMetrics()
+        observeEyesSettings()
         observeVizSettings()
         observeTranscribeState()
         publishSurface()
@@ -392,6 +394,18 @@ final class NotchWindowController {
                 guard let self, self.isRunning else { return }
                 self.rebuildForScreen(self.currentScreen)
                 self.observeNotchMetrics()
+            }
+        }
+    }
+
+    private func observeEyesSettings() {
+        withObservationTracking {
+            _ = preferences.eyes
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.isRunning else { return }
+                self.eyes.updateAppearance(self.preferences.eyes)
+                self.observeEyesSettings()
             }
         }
     }

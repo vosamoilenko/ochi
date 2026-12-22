@@ -21,6 +21,7 @@ import {
 import {
   deleteClip,
   fileToAssetUrl,
+  getSettings,
   listClips,
   onEvent,
   openSettingsWindow,
@@ -32,7 +33,7 @@ import {
   updateClipText,
 } from "../lib/tauri";
 import { formatRelativeTime, isLightHex, maskSecret } from "../lib/format";
-import type { ClipKind, ClipRecord } from "../types/ochi";
+import type { AppSettings, ClipKind, ClipRecord } from "../types/ochi";
 
 type FilterTab = "all" | "pinned" | "image" | "code" | "link" | "color";
 
@@ -52,7 +53,48 @@ export function ShelfView() {
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState("");
+  const [appearance, setAppearance] = useState<
+    Pick<
+      AppSettings,
+      | "shelfCardScale"
+      | "shelfFrameStyle"
+      | "shelfImageFit"
+      | "shelfCodeTheme"
+      | "glassMaterial"
+      | "glassTint"
+      | "glassCornerRadius"
+    >
+  >({
+    shelfCardScale: 0.72,
+    shelfFrameStyle: "print",
+    shelfImageFit: "crop",
+    shelfCodeTheme: "muted",
+    glassMaterial: "clear",
+    glassTint: "none",
+    glassCornerRadius: 22,
+  });
   const searchRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    const applySettings = (s: AppSettings) =>
+      setAppearance({
+        shelfCardScale: s.shelfCardScale ?? 0.72,
+        shelfFrameStyle: s.shelfFrameStyle ?? "print",
+        shelfImageFit: s.shelfImageFit ?? "crop",
+        shelfCodeTheme: s.shelfCodeTheme ?? "muted",
+        glassMaterial: s.glassMaterial ?? "clear",
+        glassTint: s.glassTint ?? "none",
+        glassCornerRadius: s.glassCornerRadius ?? 22,
+      });
+    getSettings()
+      .then(applySettings)
+      .catch(() => {});
+    onEvent<AppSettings>("ochi://settings-changed", applySettings).then((fn) => {
+      unlisten = fn;
+    });
+    return () => unlisten?.();
+  }, []);
 
   const loadClips = useCallback(async () => {
     const kind: ClipKind | null =
@@ -113,14 +155,41 @@ export function ShelfView() {
     await loadClips();
   };
 
+  const glassBackground = (() => {
+    const tint =
+      appearance.glassMaterial === "off"
+        ? "transparent"
+        : appearance.glassTint === "amber"
+          ? "rgba(224, 163, 46, 0.14)"
+          : appearance.glassTint === "white"
+            ? "rgba(255, 255, 255, 0.10)"
+            : "transparent";
+    const base =
+      appearance.glassMaterial === "off"
+        ? "rgba(13, 13, 15, 0.99)"
+        : appearance.glassMaterial === "regular"
+          ? "rgba(18, 18, 22, 0.90)"
+          : "rgba(13, 13, 17, 0.76)";
+    return tint === "transparent" ? base : `linear-gradient(${tint}, ${tint}), ${base}`;
+  })();
+
+  const cardWidth = Math.round(244 * (appearance.shelfCardScale / 0.72));
+  const shelfRadius = Math.max(0, Math.min(40, appearance.glassCornerRadius));
+
   return (
     <div
       style={{
         width: "100%",
         height: "100%",
-        background: "rgba(13, 13, 15, 0.94)",
-        borderBottomLeftRadius: 20,
-        borderBottomRightRadius: 20,
+        background: glassBackground,
+        backdropFilter:
+          appearance.glassMaterial === "off"
+            ? "none"
+            : appearance.glassMaterial === "regular"
+              ? "blur(22px)"
+              : "blur(10px)",
+        borderBottomLeftRadius: shelfRadius,
+        borderBottomRightRadius: shelfRadius,
         borderLeft: "1px solid var(--hairline)",
         borderRight: "1px solid var(--hairline)",
         borderBottom: "1px solid var(--hairline-hover)",
@@ -259,6 +328,18 @@ export function ShelfView() {
           clips.map((clip, idx) => {
             const isSelected = idx === selectedIdx;
             const isEditing = editingId === clip.id;
+            const itemWidth =
+              clip.kind === "image" && appearance.shelfImageFit === "aspect"
+                ? Math.round(cardWidth * 1.15)
+                : cardWidth;
+            const frameBorder =
+              appearance.shelfFrameStyle === "none" ? undefined : "3px solid #faf8f3";
+            const frameBottom =
+              appearance.shelfFrameStyle === "print"
+                ? "10px solid #faf8f3"
+                : appearance.shelfFrameStyle === "even"
+                  ? "3px solid #faf8f3"
+                  : undefined;
             return (
               <div
                 key={clip.id}
@@ -266,13 +347,18 @@ export function ShelfView() {
                 onClick={() => setSelectedIdx(idx)}
                 onDoubleClick={() => void pasteClip(clip.id, false)}
                 style={{
-                  width: 244,
-                  minWidth: 244,
+                  width: itemWidth,
+                  minWidth: itemWidth,
                   display: "flex",
                   flexDirection: "column",
                   overflow: "hidden",
-                  borderColor: isSelected ? "rgba(255,255,255,0.42)" : undefined,
-                  boxShadow: isSelected ? "0 0 0 1px rgba(255,255,255,0.22)" : undefined,
+                  border: frameBorder,
+                  borderBottom: frameBottom,
+                  borderColor:
+                    appearance.shelfFrameStyle === "none" && isSelected
+                      ? "rgba(255,255,255,0.42)"
+                      : undefined,
+                  boxShadow: isSelected ? "0 0 0 2px rgba(224,163,46,0.55)" : undefined,
                   cursor: "pointer",
                 }}
               >
@@ -366,7 +452,11 @@ export function ShelfView() {
                       </div>
                     </div>
                   ) : (
-                    <ClipCardBody clip={clip} />
+                    <ClipCardBody
+                      clip={clip}
+                      imageFit={appearance.shelfImageFit}
+                      codeTheme={appearance.shelfCodeTheme}
+                    />
                   )}
                 </div>
 
@@ -445,7 +535,15 @@ function KindIcon({ kind }: { kind: ClipKind }) {
   }
 }
 
-function ClipCardBody({ clip }: { clip: ClipRecord }) {
+function ClipCardBody({
+  clip,
+  imageFit,
+  codeTheme,
+}: {
+  clip: ClipRecord;
+  imageFit: AppSettings["shelfImageFit"];
+  codeTheme: AppSettings["shelfCodeTheme"];
+}) {
   if (clip.kind === "color" && clip.colorHex) {
     const fg = isLightHex(clip.colorHex) ? "#0D0D0F" : "#FFFFFF";
     return (
@@ -510,7 +608,7 @@ function ClipCardBody({ clip }: { clip: ClipRecord }) {
           style={{
             width: "100%",
             height: clip.ocrText ? "70%" : "100%",
-            objectFit: "cover",
+            objectFit: imageFit === "fit" ? "contain" : "cover",
             borderRadius: 8,
             background: "#000",
           }}
@@ -557,13 +655,19 @@ function ClipCardBody({ clip }: { clip: ClipRecord }) {
   }
 
   if (clip.kind === "code") {
+    const codeColor =
+      codeTheme === "vivid"
+        ? "#FF97DE"
+        : codeTheme === "mono"
+          ? "#F6F6F7"
+          : "var(--syntax-entity)";
     return (
       <pre
         style={{
           fontFamily: "var(--font-mono)",
           fontSize: 11.5,
           lineHeight: 1.45,
-          color: "var(--syntax-entity)",
+          color: codeColor,
           whiteSpace: "pre-wrap",
           wordBreak: "break-word",
           margin: 0,
