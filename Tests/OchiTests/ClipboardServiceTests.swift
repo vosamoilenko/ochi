@@ -121,6 +121,14 @@ import Testing
         let entries = try #require(ignored.dump?.entries)
         #expect(!entries.isEmpty)
         #expect(entries.allSatisfy { $0.preview == nil && $0.byteCount == 0 })
+        // Redacted/paused readings must not copy secret plaintext into the snapshot either.
+        #expect(ignored.snapshot.plainText == nil)
+        #expect(ignored.snapshot.copiedByteCount == 0)
+    }
+
+    @Test func applePasswordsIsAlwaysIgnored() {
+        #expect(ClipboardService.alwaysIgnoredBundleIDs.contains("com.apple.Passwords"))
+        #expect(ClipboardService.alwaysIgnoredBundleIDs.contains("com.keepassxc.keepassxc"))
     }
 
     @MainActor

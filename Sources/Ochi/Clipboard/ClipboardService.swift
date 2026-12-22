@@ -15,7 +15,10 @@ actor ClipboardService {
         "com.1password.1password",
         "com.agilebits.onepassword7",
         "com.bitwarden.desktop",
+        "com.apple.Passwords",
         "com.apple.keychainaccess",
+        "com.keepassxc.keepassxc",
+        "org.keepassx.keepassx",
         "com.lastpass.LastPass"
     ]
 
@@ -234,10 +237,16 @@ struct PasteboardReading: Sendable {
             return nil
         }
         let source = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "unknown"
-        let snapshot = PasteboardSnapshot.read(from: pasteboard)
+        let redacted = isRedacted(source)
+        // Skip copying pasteboard bytes completely when paused or in an ignored password manager.
+        let snapshot: PasteboardSnapshot = if redacted {
+            PasteboardSnapshot(types: Set((pasteboard.types ?? []).map(\.rawValue)))
+        } else {
+            PasteboardSnapshot.read(from: pasteboard)
+        }
         let dump: PasteboardDump? = if !debug {
             nil
-        } else if snapshot.isConcealed || isRedacted(source) {
+        } else if redacted || snapshot.isConcealed {
             typesOnlyDump(of: pasteboard, sourceBundleID: source)
         } else {
             PasteboardDump.read(from: pasteboard, sourceBundleID: source)

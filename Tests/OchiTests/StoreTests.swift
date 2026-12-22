@@ -121,14 +121,21 @@ extension ClipStore {
         #expect(try await store.records().isEmpty)
     }
 
-    @Test func wipeAllEmptiesTheVault() async throws {
+    @Test func wipeAllPreservesVaultSecretsByDefault() async throws {
         let vault = StubSecretVault()
         let store = try ClipStore.inMemory(vault: vault)
-        try await store.captureAndVault(("sk-proj-" + "3kryFMT07elszGNU18fmtAHOV29gnuBIPW3"), source: "a")
+        let secretID = try await store.captureAndVault(("sk-proj-" + "3kryFMT07elszGNU18fmtAHOV29gnuBIPW3"), source: "a")
         try await store.upsert(.text("plain"), source: "a")
         #expect(try await vault.count() == 1)
 
         try await store.wipeAll()
+
+        let remaining = try await store.records()
+        #expect(remaining.map(\.id) == [secretID])
+        #expect(try await vault.count() == 1)
+        #expect(await vault.removeAllCallCount == 0)
+
+        try await store.wipeAll(includeVault: true)
 
         #expect(try await store.records().isEmpty)
         #expect(try await vault.count() == 0)

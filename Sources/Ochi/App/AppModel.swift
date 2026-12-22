@@ -1037,7 +1037,7 @@ final class AppModel {
         await undoWork?.value
         endExternalEdit()
         endAnnotationSession()
-        clips = []
+        clips = clips.filter(\.isVaulted)
         variantOverrides = [:]
         // Through the canceller: the expiry task holds its own reference and would still fire.
         cancelPendingDelete()
@@ -1045,7 +1045,7 @@ final class AppModel {
         derived.removeAll()
         thumbnails?.removeAll()
         do {
-            try await store?.wipeAll()
+            try await store?.wipeAll(includeVault: false)
         } catch {
             NSLog("AppModel: wipe failed — \(error)")
         }
