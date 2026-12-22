@@ -110,14 +110,13 @@ struct EyesIPCModelPerfSuite {
         }
     }
 
-    @MainActor
     @Test(.enabled(if: PerfConfig.suiteEnabled("ipc")))
     func wireIPCAndMCPPerf() async throws {
         let clips5k = PerfFixtures.makeClips(count: PerfConfig.scale.scaled(5_000, min: 2_000))
-        let model = AppModel(clips: clips5k)
+        let model = await MainActor.run { AppModel(clips: clips5k) }
 
         // 1) WireCoding encode/decode of 500 WireClips
-        let wireClips = NClipCommands.wireClips(clips5k, limit: 500)
+        let wireClips = await MainActor.run { NClipCommands.wireClips(clips5k, limit: 500) }
         let responseEnv = WireResponse.Envelope(response: .clips(wireClips))
         var encodedBytes = Data()
         _ = try PerfMeasure.sync(
@@ -144,27 +143,29 @@ struct EyesIPCModelPerfSuite {
         }
 
         // 2) NClipCommands over 5k clips
-        _ = PerfMeasure.sync(
-            id: "ipc.commands.list_500_of_5k",
-            suite: "ipc",
-            warmup: 3,
-            iterations: PerfConfig.scale.scaled(40, min: 12),
-            meta: ["totalClips": "\(clips5k.count)"]
-        ) {
-            PerfMeasure.blackHole(NClipCommands.answer(.list(limit: 500), model: model))
+        await MainActor.run {
+            _ = PerfMeasure.sync(
+                id: "ipc.commands.list_500_of_5k",
+                suite: "ipc",
+                warmup: 3,
+                iterations: PerfConfig.scale.scaled(40, min: 12),
+                meta: ["totalClips": "\(clips5k.count)"]
+            ) {
+                PerfMeasure.blackHole(NClipCommands.answer(.list(limit: 500), model: model))
+            }
+
+            _ = PerfMeasure.sync(
+                id: "ipc.commands.search_5k",
+                suite: "ipc",
+                warmup: 3,
+                iterations: PerfConfig.scale.scaled(40, min: 12),
+                meta: ["totalClips": "\(clips5k.count)"]
+            ) {
+                PerfMeasure.blackHole(NClipCommands.answer(.search(query: "Accelerate", limit: 50), model: model))
+            }
         }
 
-        _ = PerfMeasure.sync(
-            id: "ipc.commands.search_5k",
-            suite: "ipc",
-            warmup: 3,
-            iterations: PerfConfig.scale.scaled(40, min: 12),
-            meta: ["totalClips": "\(clips5k.count)"]
-        ) {
-            PerfMeasure.blackHole(NClipCommands.answer(.search(query: "Accelerate", limit: 50), model: model))
-        }
-
-        // 3) Real Unix domain socket NClipServer RTT + concurrency
+        // 3) Real Unix domain socket NClipServer RTT + concurrency (runs off MainActor so server can hop to MainActor!)
         let dir = try PerfFixtures.shortTempDirectory(prefix: "ipc")
         defer { try? FileManager.default.removeItem(at: dir) }
         let sockURL = dir.appending(path: "p.sock")
@@ -175,7 +176,6 @@ struct EyesIPCModelPerfSuite {
         }
         let started = await server.start(at: sockURL)
         #expect(started)
-        defer { Task { await server.stop() } }
 
         let client = try Client(path: sockURL.path)
         _ = try PerfMeasure.sync(
@@ -228,8 +228,12 @@ struct EyesIPCModelPerfSuite {
         }
 
         // 4) MCP JSON-RPC dispatch + redaction
-        let cachedList = NClipCommands.answer(.list(limit: 500), model: model)
-        let cachedSearch = NClipCommands.answer(.search(query: "latency", limit: 500), model: model)
+        let (cachedList, cachedSearch) = await MainActor.run {
+            (
+                NClipCommands.answer(.list(limit: 500), model: model),
+                NClipCommands.answer(.search(query: "latency", limit: 500), model: model)
+            )
+        }
         let firstID = clips5k.first!.id.uuidString
         let mcp = MCPServer { req in
             switch req {

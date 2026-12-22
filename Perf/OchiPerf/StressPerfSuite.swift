@@ -139,11 +139,10 @@ struct StressPerfSuite {
         cache.removeAll()
     }
 
-    @MainActor
     @Test(.enabled(if: PerfConfig.suiteEnabled("stress", defaultOn: false)))
     func socketThreadChurnTorture() async throws {
         let clips = PerfFixtures.makeClips(count: 1_000)
-        let model = AppModel(clips: clips)
+        let model = await MainActor.run { AppModel(clips: clips) }
         let dir = try PerfFixtures.shortTempDirectory(prefix: "ch")
         defer { try? FileManager.default.removeItem(at: dir) }
         let sockURL = dir.appending(path: "c.sock")
@@ -152,7 +151,6 @@ struct StressPerfSuite {
             await MainActor.run { NClipCommands.answer(req, model: model) }
         }
         #expect(await server.start(at: sockURL))
-        defer { Task { await server.stop() } }
 
         let sockPath = sockURL.path
         let cycles = PerfConfig.scale == .quick ? 100 : 300
