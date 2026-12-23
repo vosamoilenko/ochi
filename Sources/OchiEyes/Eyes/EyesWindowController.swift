@@ -194,7 +194,11 @@ final class EyesWindowController {
         let panel: NSPanel
         if let existing = panels[entry.displayID] {
             existing.setFrame(frame, display: true)
-            (existing.contentView as? NSHostingView<EyesView>)?.rootView = rootView(for: entry.geometry)
+            (existing.contentView as? EyeBandNSView)?.update(
+                settings: settings,
+                cutoutWidth: entry.geometry.notchBandWidth,
+                metrics: entry.geometry.metrics
+            )
             panel = existing
         } else {
             let created = NSPanel(
@@ -216,23 +220,19 @@ final class EyesWindowController {
             created.isMovable = false
             // The face is not a control. Every click goes to whatever is behind it.
             created.ignoresMouseEvents = true
-            let hosting = NSHostingView(rootView: rootView(for: entry.geometry))
-            hosting.frame = CGRect(origin: .zero, size: frame.size)
-            created.contentView = hosting
+            let bandView = EyeBandNSView(
+                model: model,
+                settings: settings,
+                cutoutWidth: entry.geometry.notchBandWidth,
+                metrics: entry.geometry.metrics
+            )
+            bandView.frame = CGRect(origin: .zero, size: frame.size)
+            created.contentView = bandView
             panels[entry.displayID] = created
             panel = created
         }
         panel.orderFrontRegardless()
         return panel
-    }
-
-    private func rootView(for geometry: NotchGeometry) -> EyesView {
-        EyesView(
-            model: model,
-            settings: settings,
-            cutoutWidth: geometry.notchBandWidth,
-            metrics: geometry.metrics
-        )
     }
 }
 

@@ -273,7 +273,12 @@ final class NotchWindowController {
             (panel.contentView as? NSHostingView<NotchRootView>)?.rootView = rootView(for: geometry)
             return
         }
+        guard model.state.isExpanded else { return }
+        installPanel(for: geometry)
+    }
 
+    private func installPanel(for geometry: NotchGeometry) {
+        guard panel == nil else { return }
         let panel = KeyPanel(
             contentRect: geometry.panelFrame,
             styleMask: [.borderless, .nonactivatingPanel],
@@ -348,10 +353,13 @@ final class NotchWindowController {
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, self.isRunning else { return }
+                let expanded = self.model.state.isExpanded
+                if expanded, self.panel == nil, let geometry = self.geometry {
+                    self.installPanel(for: geometry)
+                }
                 self.applyMouseHandling()
                 self.applyKeyState()
                 self.applyHoverKeys()
-                let expanded = self.model.state.isExpanded
                 let panelDisplayID = expanded ? self.currentScreen?.displayID : nil
                 self.applyPanelVisibility(expanded: expanded)
                 self.pill?.panelExpanded(expanded, on: panelDisplayID)
