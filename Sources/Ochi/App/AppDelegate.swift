@@ -35,6 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         PerfProbe.shared.installSignalHandler()
 
         PerfProbe.shared.begin("launch.toFirstShelf")
+        PerfProbe.shared.begin("launch.didFinishLaunching")
 
         studio = makeStudio()
         inputOverlay = InputOverlayController()
@@ -44,7 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         installTranscription()
 
         let controller = NotchWindowController(model: model, preferences: preferences)
-        controller.recordingControlsFrame = { [weak studio] in studio?.recordingControlsFrame }
+        controller.recordingControlsFrames = { [weak studio] in studio?.recordingControlsFrames ?? [:] }
         // A drawing overlay is closed before a recording is asked about: its panel takes the key the tap lets through.
         controller.passesEscape = { [weak studio] in
             guard let studio else { return false }
@@ -77,6 +78,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             studio: studio
         )
         model.openSettings = { [weak settings] in settings?.showSettings() }
+        model.editVideoClip = { [weak studio] url in studio?.editVideo(url) }
+        model.fitVideoClip = { [weak studio] url in studio?.fit(url) }
+        model.saveFileAs = { [weak studio] url in studio?.saveAs(url) }
+        model.shareURL = { [weak studio] url, view in studio?.share(url, from: view) }
+        model.pinImageURL = { [weak studio] url in studio?.pin(url) }
         self.settings = settings
 
         LoginItem.reconcile(into: preferences)
@@ -91,6 +97,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         settings.showWelcomeIfNeeded()
         if DebugOptions.openSettings { settings.showSettings() }
+        PerfProbe.shared.end("launch.didFinishLaunching")
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -160,10 +167,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         session.onCopy = { [weak model] text in model?.copyTranscript(text) }
         model.transcribe = session
-        ExposureShader.prewarm()
-        if preferences.viz.showsLiveTranscript {
-            Task(priority: .utility) { await SpeechModels.shared.prewarm() }
-        }
     }
 
     // MARK: Preferences
@@ -417,18 +420,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private static func answer(_ request: WireRequest, model: AppModel?) async -> WireResponse {
-        guard let model else {
-            return .error(WireError(code: .refused, message: "the shelf is not available"))
+        await PerfProbe.shared.measureAsync("ipc.request") {
+            guard let model else {
+                return .error(WireError(code: .refused, message: "the shelf is not available"))
+            }
+            var hits: [SearchIndex.Hit] = []
+            if case .search(let query, _, _) = request { hits = await model.meaning?.hits(for: query) ?? [] }
+            let allowMutations = Preferences.shared.cliWriteEnabled
+            return await NClipCommands.answerAsync(
+                request,
+                model: model,
+                hits: hits,
+                allowMutations: allowMutations
+            )
         }
-        var hits: [SearchIndex.Hit] = []
-        if case .search(let query, _, _) = request { hits = await model.meaning?.hits(for: query) ?? [] }
-        let allowMutations = Preferences.shared.cliWriteEnabled
-        return await NClipCommands.answerAsync(
-            request,
-            model: model,
-            hits: hits,
-            allowMutations: allowMutations
-        )
     }
 
     private func drain(for key: String) -> RefinementDrain? {
@@ -458,8 +463,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             ),
             openSettings: { [weak self] in self?.settings?.showSettings(tab: .general) },
             anchor: { [weak self] in self?.statusItem?.button },
-            onRecording: { [weak self] url in
-                Task { await self?.model?.addRecording(url) }
+            onRecordingFinishing: { [weak self] id, thumb in
+                self?.model?.beginPendingRecording(id: id, thumbnailPNG: thumb)
+            },
+            onRecordingFailed: { [weak self] id in
+                self?.model?.cancelPendingRecording(id: id)
+            },
+            onCapture: { [weak self] url, pendingID, thumb in
+                Task { await self?.model?.addCapture(url, pendingID: pendingID, thumbnailPNG: thumb) }
             },
             onStatus: { [weak self] recording, detail in
                 guard let self else { return }

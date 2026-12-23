@@ -4,19 +4,24 @@ import Observation
 
 @MainActor
 final class TranscribePillController {
+    private struct ScreenEntry {
+        let displayID: CGDirectDisplayID
+        let geometry: NotchGeometry
+        let screen: NSScreen
+    }
+
     private let session: TranscribeSession
     private let preferences: Preferences
-    private var panel: KeyPanel?
-    private var geometry: NotchGeometry?
-    private var screen: NSScreen?
+    private var entries: [ScreenEntry] = []
+    private var panels: [CGDirectDisplayID: KeyPanel] = [:]
+    private var lastRootProps: [CGDirectDisplayID: (seam: CGFloat, showsDone: Bool)] = [:]
 
     private var isLatched = false
     private var isAutoShown = false
     private var yieldsToPanel = false
+    private var yieldingPanelDisplayID: CGDirectDisplayID?
     private var showsDone = false
     private var doneFlash: Task<Void, Never>?
-    private var lastRootSeamHeight: CGFloat?
-    private var lastRootShowsDone: Bool?
     var onVisibilityChanged: ((Bool) -> Void)?
     private var reportedVisibility: Bool?
 
@@ -31,7 +36,18 @@ final class TranscribePillController {
     }
 
     var isVisible: Bool {
-        (isLatched || isAutoShown) && !yieldsToPanel
+        if entries.isEmpty {
+            return (isLatched || isAutoShown) && !yieldsToPanel
+        }
+        return entries.contains { isVisible(on: $0.displayID) }
+    }
+
+    private func isVisible(on displayID: CGDirectDisplayID) -> Bool {
+        guard isLatched || isAutoShown else { return false }
+        if yieldsToPanel, yieldingPanelDisplayID == nil || yieldingPanelDisplayID == displayID {
+            return false
+        }
+        return true
     }
 
     // MARK: Chords
@@ -71,17 +87,27 @@ final class TranscribePillController {
 
     // MARK: The main panel
 
-    func panelExpanded(_ expanded: Bool) {
+    func panelExpanded(_ expanded: Bool, on displayID: CGDirectDisplayID? = nil) {
         yieldsToPanel = expanded
+        yieldingPanelDisplayID = expanded ? displayID : nil
         apply()
     }
 
     // MARK: Geometry
 
-    func reframe(for geometry: NotchGeometry?, screen: NSScreen?) {
-        self.geometry = geometry
-        self.screen = geometry == nil ? nil : screen
+    func reframe(for screens: [(geometry: NotchGeometry, screen: NSScreen)]) {
+        entries = screens.map {
+            ScreenEntry(displayID: $0.screen.displayID, geometry: $0.geometry, screen: $0.screen)
+        }
         apply()
+    }
+
+    func reframe(for geometry: NotchGeometry?, screen: NSScreen?) {
+        if let geometry, let screen {
+            reframe(for: [(geometry: geometry, screen: screen)])
+        } else {
+            reframe(for: [])
+        }
     }
 
     private func pillFrame(_ geometry: NotchGeometry, screen: NSScreen) -> CGRect {
@@ -103,55 +129,70 @@ final class TranscribePillController {
     // MARK: Window
 
     private func apply() {
-        let shown = isVisible && geometry != nil && screen != nil
-        if shown {
-            show()
-        } else {
-            panel?.orderOutFading()
+        let liveIDs = Set(entries.map(\.displayID))
+        for (id, panel) in panels where !liveIDs.contains(id) {
+            panel.orderOut(nil)
+            panels.removeValue(forKey: id)
+            lastRootProps.removeValue(forKey: id)
         }
-        if reportedVisibility != shown {
-            reportedVisibility = shown
-            onVisibilityChanged?(shown)
+
+        var anyShown = false
+        for entry in entries {
+            if isVisible(on: entry.displayID) {
+                show(entry)
+                anyShown = true
+            } else {
+                panels[entry.displayID]?.orderOutFading()
+            }
+        }
+        if anyShown, preferences.viz.showsLiveTranscript {
+            Task(priority: .utility) { await SpeechModels.shared.prewarm() }
+        }
+        if reportedVisibility != anyShown {
+            reportedVisibility = anyShown
+            onVisibilityChanged?(anyShown)
         }
     }
 
-    private func show() {
-        guard let geometry, let screen else { return }
-        let frame = pillFrame(geometry, screen: screen)
-        if let panel {
-            if panel.frame != frame { panel.setFrame(frame, display: true) }
-            if lastRootSeamHeight != geometry.recordingInset || lastRootShowsDone != showsDone {
-                (panel.contentView as? NSHostingView<TranscribePill>)?.rootView =
-                    rootView(for: geometry)
-                lastRootSeamHeight = geometry.recordingInset
-                lastRootShowsDone = showsDone
+    private func show(_ entry: ScreenEntry) {
+        let frame = pillFrame(entry.geometry, screen: entry.screen)
+        let id = entry.displayID
+        let panel: KeyPanel
+        if let existing = panels[id] {
+            if existing.frame != frame { existing.setFrame(frame, display: true) }
+            let last = lastRootProps[id]
+            if last?.seam != entry.geometry.recordingInset || last?.showsDone != showsDone {
+                (existing.contentView as? NSHostingView<TranscribePill>)?.rootView =
+                    rootView(for: entry.geometry)
+                lastRootProps[id] = (entry.geometry.recordingInset, showsDone)
             }
+            panel = existing
         } else {
-            let panel = KeyPanel(
+            let created = KeyPanel(
                 contentRect: frame,
                 styleMask: [.borderless, .nonactivatingPanel],
                 backing: .buffered,
                 defer: false
             )
-            panel.isFloatingPanel = true
-            panel.level = NotchWindowLevel.audio.value
-            panel.collectionBehavior = [
+            created.isFloatingPanel = true
+            created.level = NotchWindowLevel.audio.value
+            created.collectionBehavior = [
                 .canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle
             ]
-            panel.backgroundColor = .clear
-            panel.isOpaque = false
-            panel.hasShadow = false
-            panel.hidesOnDeactivate = false
-            panel.becomesKeyOnlyIfNeeded = true
-            panel.isMovable = false
-            let hosting = NSHostingView(rootView: rootView(for: geometry))
-            hosting.frame = CGRect(origin: .zero, size: panel.frame.size)
-            panel.contentView = hosting
-            lastRootSeamHeight = geometry.recordingInset
-            lastRootShowsDone = showsDone
-            self.panel = panel
+            created.backgroundColor = .clear
+            created.isOpaque = false
+            created.hasShadow = false
+            created.hidesOnDeactivate = false
+            created.becomesKeyOnlyIfNeeded = true
+            created.isMovable = false
+            let hosting = NSHostingView(rootView: rootView(for: entry.geometry))
+            hosting.frame = CGRect(origin: .zero, size: created.frame.size)
+            created.contentView = hosting
+            lastRootProps[id] = (entry.geometry.recordingInset, showsDone)
+            panels[id] = created
+            panel = created
         }
-        panel?.orderFrontFading()
+        panel.orderFrontFading()
     }
 
     private func rootView(for geometry: NotchGeometry) -> TranscribePill {

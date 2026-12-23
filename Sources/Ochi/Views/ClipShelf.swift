@@ -48,11 +48,21 @@ struct ClipShelf: View {
     @State private var scrollMetrics = ShelfScrollMetrics()
     @State private var wheelTargetX: CGFloat?
 
+    private var visiblePendingRecordings: [AppModel.PendingRecording] {
+        // Short-circuit before touching `model.state` so ordinary hover churn does not subscribe `ClipShelf.body` to `state`.
+        let pending = model.pendingRecordings
+        guard !pending.isEmpty,
+              model.activeFilter == .recent || model.activeFilter == .files,
+              model.state.searchQuery.isEmpty
+        else { return [] }
+        return pending
+    }
+
     var body: some View {
         PerfProbe.shared.measure("ClipShelf.body") {
             Group {
-                if model.visibleClips.isEmpty {
-                    EmptyShelf(filter: model.state.filter)
+                if model.visibleClips.isEmpty && visiblePendingRecordings.isEmpty {
+                    EmptyShelf(filter: model.activeFilter)
                 } else {
                     let _ = PerfProbe.shared.end("launch.toFirstShelf")
                     row
@@ -87,17 +97,16 @@ struct ClipShelf: View {
                     wheelTargetX = nil
                 }
             }
-            .onChange(of: model.state.filter) { _, _ in
-                wheelTargetX = nil
-            }
-            .onChange(of: model.cursorClipID) { _, _ in
-                if model.lastInput == .keyboard {
-                    wheelTargetX = nil
-                }
-            }
-            // In a leaf: `onChange(of:)` evaluates its value during body construction, so reading `state` here
-            // makes every hover write rebuild this closure and every realized tile.
-            .background(ScrollFollow(proxy: proxy, model: model, order: model.visibleClips))
+            // In a leaf: `onChange(of:)` evaluates its value during body construction, so reading `state`
+            // or `cursorClipID` here would make every hover write rebuild this closure and every realized tile.
+            .background(
+                ScrollFollow(
+                    proxy: proxy,
+                    model: model,
+                    order: model.visibleClips,
+                    onResetWheel: { wheelTargetX = nil }
+                )
+            )
             .background(
                 ShelfWheelBridge { sample in
                     handleWheelSample(sample)
@@ -141,11 +150,17 @@ struct ClipShelf: View {
         let proxy: ScrollViewProxy
         let model: AppModel
         let order: [Clip]
+        let onResetWheel: () -> Void
 
         var body: some View {
             Color.clear
+                .onChange(of: model.activeFilter) { _, _ in
+                    onResetWheel()
+                }
                 .onChange(of: model.cursorClipID) { previous, id in
-                    guard let id, model.lastInput == .keyboard else { return }
+                    guard model.lastInput == .keyboard else { return }
+                    onResetWheel()
+                    guard let id else { return }
                     // No anchor: `.center` re-centres the row on every arrow press and restarts the animation at key-repeat rate;
                     // anchorless `scrollTo` scrolls the minimum distance and does nothing while the card is visible.
                     guard isNeighbour(of: previous, id) else {
@@ -167,13 +182,24 @@ struct ClipShelf: View {
     }
 
     private var cards: some View {
-        LazyHStack(spacing: shelf.cardGap) {
-            ForEach(Array(model.visibleClips.enumerated()), id: \.element.id) { index, clip in
+        let visible = model.visibleClips
+        // Stagger delay only applies to the leading cards; avoid copying the whole history via `Array(enumerated())`.
+        let headIndex = Dictionary(
+            uniqueKeysWithValues: visible.prefix(8).enumerated().map { ($0.element.id, $0.offset) }
+        )
+        return LazyHStack(spacing: shelf.cardGap) {
+            ForEach(visiblePendingRecordings) { pending in
+                PendingRecordingTile(pending: pending, shelf: shelf)
+                    .id(pending.id)
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
+            }
+            ForEach(visible) { clip in
+                let delay = headIndex[clip.id].map { Motion.tileDelay(index: $0) } ?? 0
                 tile(clip)
                     .id(clip.id)
                     .transition(
                         .opacity.combined(with: .offset(y: 6))
-                        .animation(Motion.contentFade.delay(Motion.tileDelay(index: index)))
+                        .animation(Motion.contentFade.delay(delay))
                     )
             }
         }
@@ -258,6 +284,86 @@ private struct ShelfWheelBridge: NSViewRepresentable {
                 self.monitor = nil
             }
         }
+    }
+}
+
+private struct PendingRecordingTile: View {
+    let pending: AppModel.PendingRecording
+    let shelf: ShelfSettings
+
+    private var cardShape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: shelf.cardRadius, style: .continuous)
+    }
+
+    private var frameShape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: shelf.frameRadius, style: .continuous)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ZStack {
+                Token.Palette.slateSink
+                if let image = pending.thumbnail {
+                    Image(nsImage: image)
+                        .resizable()
+                        .aspectRatio(contentMode: shelf.imageContentMode)
+                        .opacity(0.65)
+                }
+            }
+            .frame(width: shelf.cardWidth, height: shelf.cardHeight)
+            .clipShape(cardShape)
+            .overlay(alignment: .bottom) {
+                if shelf.imageScrimHeight > 0 {
+                    Token.Palette.tileScrim.frame(height: shelf.imageScrimHeight)
+                }
+            }
+            .overlay {
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .controlSize(.small)
+                        .scaleEffect(0.75)
+                    Text("Processing…")
+                        .font(shelf.metaFont)
+                        .foregroundStyle(Token.Palette.boneWhite)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(.black.opacity(0.62), in: Capsule(style: .continuous))
+            }
+            .overlay(alignment: .bottomLeading) {
+                if !shelf.footerOnMat { footer }
+            }
+
+            if shelf.footerOnMat {
+                footer.frame(
+                    maxWidth: .infinity,
+                    minHeight: shelf.footerBandHeight,
+                    alignment: .leading
+                )
+            }
+        }
+        .padding(shelf.frameInset)
+        .background(shelf.frameFill, in: frameShape)
+        .overlay {
+            (shelf.isFrameEnabled ? frameShape : cardShape)
+                .strokeBorder(Token.Palette.hairlineHover, lineWidth: 1)
+        }
+        .accessibilityLabel("Processing recording")
+    }
+
+    private var footer: some View {
+        HStack(spacing: Token.Metric.base + 2) {
+            Image(systemName: "video.fill")
+                .font(.system(size: max(9, shelf.footerIconSize - 2), weight: .semibold))
+                .foregroundStyle(Token.Palette.amberPin)
+            Text("Saving…")
+                .font(shelf.metaFont)
+                .foregroundStyle(shelf.footerOnMat ? shelf.frameContrast : Token.Palette.boneWhite)
+        }
+        .lineLimit(1)
+        .padding(.horizontal, shelf.footerOnMat ? Token.Metric.base : shelf.contentInset)
+        .padding(.bottom, shelf.footerOnMat ? 0 : shelf.contentInset)
+        .frame(width: shelf.cardWidth, alignment: .leading)
     }
 }
 

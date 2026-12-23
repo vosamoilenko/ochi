@@ -7,8 +7,10 @@ import UniformTypeIdentifiers
 /// `CGImageSourceCreateThumbnailAtIndex` decodes straight to the target size; `NSImage(data:)` would allocate the full bitmap first.
 enum Thumbnailer {
     static func png(from data: Data, maxPixel: Int) -> Data? {
-        guard let thumbnail = scaledImage(from: data, maxPixel: maxPixel) else { return nil }
-        return pngData(from: thumbnail)
+        PerfProbe.shared.measure("thumbnail.generate") {
+            guard let thumbnail = scaledImage(from: data, maxPixel: maxPixel) else { return nil }
+            return pngData(from: thumbnail)
+        }
     }
 
     static func jpeg(from data: Data, maxPixel: Int, quality: Double = 0.8) -> Data? {
@@ -41,6 +43,9 @@ enum Thumbnailer {
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: maxPixel, height: maxPixel)
+        // Keyframe-snapped decode is orders of magnitude faster on long H.264 recordings.
+        generator.requestedTimeToleranceBefore = .positiveInfinity
+        generator.requestedTimeToleranceAfter = .positiveInfinity
         let moment = CMTime(seconds: min(1, duration.seconds / 2), preferredTimescale: 600)
         guard let frame = try? await generator.image(at: moment).image else { return nil }
         return pngData(from: frame)

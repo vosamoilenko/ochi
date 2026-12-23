@@ -32,6 +32,7 @@ final class NotchWindowController {
     private var isPointerInPanel = false
     private let keyboard = KeyboardOwner()
     private var panel: KeyPanel?
+    private var panelOrderOutTask: Task<Void, Never>?
     private var geometry: NotchGeometry?
     private var framedHeight: CGFloat?
     private var currentScreen: NSScreen?
@@ -40,8 +41,7 @@ final class NotchWindowController {
     private var screenObserver: NSObjectProtocol?
     private var hotkeyObservers: [NSObjectProtocol] = []
     private var hotkeyWakeTask: Task<Void, Never>?
-    private var collapseHideTask: Task<Void, Never>?
-    var recordingControlsFrame: () -> CGRect? = { nil }
+    var recordingControlsFrames: () -> [CGDirectDisplayID: CGRect] = { [:] }
     var passesEscape: () -> Bool = { false }
     var onDrawGesture: () -> Void = {}
     var onVideoRecordGesture: () -> Void = {}
@@ -69,7 +69,8 @@ final class NotchWindowController {
             viz = VizStripWindowController(session: session, settings: preferences.viz)
             viz?.onVisibilityChanged = { [weak self] in self?.publishSurface() }
         }
-        rebuildForScreen(NSScreen.underPointer)
+        rebuildNotchSurfaces()
+        rebuildShelfForScreen(NSScreen.underPointer)
         observePresentation()
         observeShelfHeight()
         observeNotchMetrics()
@@ -109,7 +110,8 @@ final class NotchWindowController {
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.rebuildForScreen(NSScreen.underPointer)
+                self?.rebuildNotchSurfaces()
+                self?.rebuildShelfForScreen(NSScreen.underPointer)
             }
         }
     }
@@ -122,8 +124,8 @@ final class NotchWindowController {
         }
         hotkeyWakeTask?.cancel()
         hotkeyWakeTask = nil
-        collapseHideTask?.cancel()
-        collapseHideTask = nil
+        panelOrderOutTask?.cancel()
+        panelOrderOutTask = nil
         removeHotkeyRecoveryObservers()
         model.onStateSettled = nil
         hover.stop()
@@ -131,6 +133,8 @@ final class NotchWindowController {
         gestures.stop()
         eyes.stop()
         for slot in slots.values { slot.unregister() }
+        pill?.reframe(for: [])
+        viz?.reframe(for: [])
         panel?.orderOut(nil)
         panel = nil
         eyes.updateSurface(OchiEyes.SurfaceState(panel: false, pill: false, recording: .idle))
@@ -245,7 +249,15 @@ final class NotchWindowController {
         panel?.setFrame(geometry.panelFrame, display: true)
     }
 
-    private func rebuildForScreen(_ screen: NSScreen?) {
+    private func rebuildNotchSurfaces() {
+        let resolved: [(geometry: NotchGeometry, screen: NSScreen)] = NSScreen.screens.map { screen in
+            (NotchGeometry.resolve(for: screen, panelHeight: panelHeight, metrics: preferences.notch), screen)
+        }
+        pill?.reframe(for: resolved)
+        viz?.reframe(for: resolved)
+    }
+
+    private func rebuildShelfForScreen(_ screen: NSScreen?) {
         guard let screen else { return }
         let geometry = NotchGeometry.resolve(
             for: screen,
@@ -255,8 +267,6 @@ final class NotchWindowController {
         self.geometry = geometry
         self.framedHeight = panelHeight
         self.currentScreen = screen
-        pill?.reframe(for: geometry, screen: screen)
-        viz?.reframe(for: geometry, screen: screen)
 
         if let panel {
             panel.setFrame(geometry.panelFrame, display: model.state.isExpanded)
@@ -268,7 +278,7 @@ final class NotchWindowController {
             contentRect: geometry.panelFrame,
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
-            defer: false
+            defer: true
         )
         panel.onKeyDown = { [weak self] event in
             self?.handle(event) ?? false
@@ -286,7 +296,7 @@ final class NotchWindowController {
                 guard let self else { return }
                 // Reported before the early return below: a claimant left believing it holds the keyboard would never be handed it again.
                 self.keyboard.panelKeyChanged(false)
-                guard self.isKey else { return }
+                guard self.isKey, !self.model.isClipMenuOpen else { return }
                 self.isKey = false
                 self.model.send(.resignedKey)
             }
@@ -311,26 +321,6 @@ final class NotchWindowController {
             panel.orderFrontRegardless()
         }
         applyMouseHandling()
-    }
-
-    /// Orders out the oversized liquid-glass `KeyPanel` once its collapse animation settles so
-    /// WindowServer does not composite an idle transparent surface over every desktop frame.
-    private func applyPanelVisibility(expanded: Bool) {
-        guard let panel else { return }
-        if expanded {
-            collapseHideTask?.cancel()
-            collapseHideTask = nil
-            if !panel.isVisible {
-                panel.orderFrontRegardless()
-            }
-        } else {
-            collapseHideTask?.cancel()
-            collapseHideTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .milliseconds(350))
-                guard !Task.isCancelled, let self, !self.model.state.isExpanded else { return }
-                self.panel?.orderOut(nil)
-            }
-        }
     }
 
     private func rootView(for geometry: NotchGeometry) -> NotchRootView {
@@ -362,11 +352,26 @@ final class NotchWindowController {
                 self.applyKeyState()
                 self.applyHoverKeys()
                 let expanded = self.model.state.isExpanded
+                let panelDisplayID = expanded ? self.currentScreen?.displayID : nil
                 self.applyPanelVisibility(expanded: expanded)
-                self.pill?.panelExpanded(expanded)
-                self.viz?.panelExpanded(expanded)
+                self.pill?.panelExpanded(expanded, on: panelDisplayID)
+                self.viz?.panelExpanded(expanded, on: panelDisplayID)
                 self.publishSurface()
                 self.observePresentation()
+            }
+        }
+    }
+
+    private func applyPanelVisibility(expanded: Bool) {
+        panelOrderOutTask?.cancel()
+        panelOrderOutTask = nil
+        if expanded {
+            panel?.orderFrontRegardless()
+        } else {
+            panelOrderOutTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(420))
+                guard let self, !Task.isCancelled, !self.model.state.isExpanded else { return }
+                self.panel?.orderOut(nil)
             }
         }
     }
@@ -418,7 +423,8 @@ final class NotchWindowController {
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, self.isRunning else { return }
-                self.rebuildForScreen(self.currentScreen)
+                self.rebuildNotchSurfaces()
+                self.rebuildShelfForScreen(self.currentScreen)
                 self.observeNotchMetrics()
             }
         }
@@ -474,14 +480,15 @@ final class NotchWindowController {
 
     func recordingControlsChanged() {
         guard isRunning else { return }
-        viz?.videoFrame = recordingControlsFrame()
+        viz?.videoFrames = recordingControlsFrames()
         publishSurface()
     }
 
     private func publishSurface() {
+        let expanded = model.state.isExpanded
         let next = SurfaceState(
-            panel: model.state.isExpanded,
-            pill: pillVisible || viz?.isVisible == true || recordingControlsFrame() != nil,
+            panel: expanded,
+            pill: pillVisible || viz?.isVisible == true || !recordingControlsFrames().isEmpty,
             session: model.transcribe?.state
         )
         let eyesRecording: OchiEyes.SurfaceState.Recording = switch next.recording {
@@ -491,6 +498,7 @@ final class NotchWindowController {
         }
         eyes.updateSurface(OchiEyes.SurfaceState(
             panel: next.panel,
+            panelDisplayID: expanded ? currentScreen?.displayID : nil,
             pill: next.pill,
             recording: eyesRecording
         ))
@@ -606,7 +614,7 @@ final class NotchWindowController {
     }
 
     private func clickedAway(at location: CGPoint) {
-        guard model.state.isExpanded else { return }
+        guard model.state.isExpanded, !model.isClipMenuOpen else { return }
         guard clickIsOutsidePanel(
             location,
             exitRect: geometry?.exitRect,
@@ -630,7 +638,7 @@ final class NotchWindowController {
                screenContaining(location)
            }),
            screen !== currentScreen {
-            rebuildForScreen(screen)
+            rebuildShelfForScreen(screen)
         }
 
         guard let geometry else { return }
@@ -645,7 +653,9 @@ final class NotchWindowController {
     private func pointerMovedTail(_ location: CGPoint, _ geometry: NotchGeometry) {
         if model.state.isExpanded {
             isPointerInPanel = geometry.exitRect.contains(location)
-            if !geometry.exitRect.contains(location) {
+            if model.isClipMenuOpen {
+                hover.cancelPending()
+            } else if !geometry.exitRect.contains(location) {
                 hover.scheduleClose { [weak self] in
                     self?.model.send(.pointerLeftPanel)
                 }
@@ -653,14 +663,18 @@ final class NotchWindowController {
                 hover.cancelPending()
             }
         } else if geometry.hoverRect.contains(location), pill?.isVisible != true,
-                  recordingControlsFrame()?.contains(location) != true {
+                  !isPointInRecordingControls(location) {
             hover.scheduleOpen { [weak self] in
-                guard let self, self.recordingControlsFrame()?.contains(NSEvent.mouseLocation) != true else { return }
+                guard let self, !self.isPointInRecordingControls(NSEvent.mouseLocation) else { return }
                 self.model.send(.pointerEnteredNotch)
             }
         } else {
             hover.cancelPending()
         }
+    }
+
+    private func isPointInRecordingControls(_ location: CGPoint) -> Bool {
+        recordingControlsFrames().values.contains { $0.contains(location) }
     }
 }
 

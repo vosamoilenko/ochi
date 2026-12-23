@@ -71,4 +71,25 @@ import Testing
     @Test @MainActor func theFaceSitsOneRungAboveTheMenuBar() {
         #expect(EyesWindowController.windowLevel.rawValue == NSWindow.Level.statusBar.rawValue + 1)
     }
+
+    @Test @MainActor func expandingThePanelOnOneDisplayYieldsOnlyThatDisplay() {
+        let primary: CGDirectDisplayID = 1
+        let external: CGDirectDisplayID = 2
+        #expect(!EyesWindowController.shouldShow(
+            enabled: true, yieldsToPill: false, yieldsToPanel: true,
+            yieldingPanelDisplayID: primary, on: primary
+        ))
+        #expect(EyesWindowController.shouldShow(
+            enabled: true, yieldsToPill: false, yieldsToPanel: true,
+            yieldingPanelDisplayID: primary, on: external
+        ))
+        #expect(!EyesWindowController.shouldShow(
+            enabled: true, yieldsToPill: true, yieldsToPanel: false,
+            yieldingPanelDisplayID: nil, on: primary
+        ))
+        #expect(!EyesWindowController.shouldShow(
+            enabled: true, yieldsToPill: true, yieldsToPanel: false,
+            yieldingPanelDisplayID: nil, on: external
+        ))
+    }
 }

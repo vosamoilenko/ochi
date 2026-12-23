@@ -117,10 +117,10 @@ struct MCPServer {
                   !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             else { return Self.failure("search_clips needs a query.") }
             let (limit, filter) = makeFilter(arguments)
-            return listing(.search(query: query, limit: limit, filter: filter))
+            return listing(.search(query: query, limit: limit, filter: filter), limit: limit)
         case "recent_clips":
             let (limit, filter) = makeFilter(arguments)
-            return listing(.list(limit: limit, filter: filter))
+            return listing(.list(limit: limit, filter: filter), limit: limit)
         case "get_clip":
             guard let id = arguments["id"] as? String else { return Self.failure("get_clip needs an id.") }
             let includeImage = (arguments["include_image"] as? Bool) ?? true
@@ -146,11 +146,13 @@ struct MCPServer {
         return (limit, filter)
     }
 
-    private func listing(_ request: WireRequest) -> [String: Any] {
+    private func listing(_ request: WireRequest, limit: Int) -> [String: Any] {
         return answer(request) { response in
             guard case .clips(let clips) = response else { return nil }
             let rows: [[String: Any]] = clips
+                .lazy
                 .filter { !$0.isVaulted }
+                .prefix(limit)
                 .map {
                     [
                         "id": $0.id,
@@ -226,13 +228,16 @@ struct MCPServer {
 enum Redaction {
     static let mask = "[hidden by Ochi]"
 
-    nonisolated(unsafe) private static let patterns: [Regex<Substring>] = [
-        #/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/#,
-        #/\b(?:sk|pk|rk)[-_][A-Za-z0-9_\-]{12,}/#,
-        #/\b(?:gh[opsur]_|github_pat_|glpat-|xox[abeoprs]-|AIza|hf_|npm_)[A-Za-z0-9_\-]{10,}/#,
-        #/\b(?:AKIA|ASIA)[A-Z0-9]{12,}/#,
+    nonisolated(unsafe) private static let pemPattern =
+        #/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/#
+    nonisolated(unsafe) private static let prefixedKeyPattern =
+        #/\b(?:sk|pk|rk)[-_][A-Za-z0-9_\-]{12,}/#
+    nonisolated(unsafe) private static let vendorTokenPattern =
+        #/\b(?:gh[opsur]_|github_pat_|glpat-|xox[abeoprs]-|AIza|hf_|npm_)[A-Za-z0-9_\-]{10,}/#
+    nonisolated(unsafe) private static let awsKeyPattern =
+        #/\b(?:AKIA|ASIA)[A-Z0-9]{12,}/#
+    nonisolated(unsafe) private static let jwtPattern =
         #/\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]+(?:\.[A-Za-z0-9_\-]*)?/#
-    ]
 
     /// `password: value`, `API_KEY=value`, `Bearer value` and `user:value@host`: the name stays, the value goes.
     nonisolated(unsafe) private static let named =
@@ -256,8 +261,27 @@ enum Redaction {
 
     static func mask(_ text: String) -> String {
         if isBarePassword(text) { return mask }
-        let masked = patterns.reduce(text) { $0.replacing($1, with: mask) }
-        return masked.replacing(named) { "\($0.output.1)\(mask)" }
+        var out = text
+        if out.contains("BEGIN ") {
+            out = out.replacing(pemPattern, with: mask)
+        }
+        let hasDashOrUnderscore = out.contains("-") || out.contains("_")
+        if hasDashOrUnderscore {
+            out = out.replacing(prefixedKeyPattern, with: mask)
+            out = out.replacing(vendorTokenPattern, with: mask)
+        } else if out.contains("AIza") {
+            out = out.replacing(vendorTokenPattern, with: mask)
+        }
+        if out.contains("AKIA") || out.contains("ASIA") {
+            out = out.replacing(awsKeyPattern, with: mask)
+        }
+        if out.contains("eyJ") {
+            out = out.replacing(jwtPattern, with: mask)
+        }
+        if out.contains(":") || out.contains("=") || out.range(of: "bearer", options: .caseInsensitive) != nil {
+            out = out.replacing(named) { "\($0.output.1)\(mask)" }
+        }
+        return out
     }
 
     /// One unbroken word mixing cases, digits and symbols (or high-transition random characters) is

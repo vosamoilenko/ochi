@@ -1,5 +1,6 @@
 import AnnotationCore
 import AnnotationEditor
+import CaptureCore
 import SwiftUI
 import Observation
 import ImageIO
@@ -26,6 +27,8 @@ final class AppModel {
 
     private(set) var lastInput: PanelState.InputSource = .pointer
 
+    private(set) var activeFilter: ClipFilter = .recent
+
     private(set) var bottomPane: PanelState.BottomPane?
 
     // MARK: The open edit
@@ -51,6 +54,7 @@ final class AppModel {
         }
         if cursorClipID != state.cursorClipID { cursorClipID = state.cursorClipID }
         if lastInput != state.lastInput { lastInput = state.lastInput }
+        if activeFilter != state.filter { activeFilter = state.filter }
         if gatheredIDs != state.selection { gatheredIDs = state.selection }
         if bottomPane != state.bottomPane { bottomPane = state.bottomPane }
     }
@@ -61,6 +65,18 @@ final class AppModel {
             meaning?.clipsChanged(clips)
         }
     }
+
+    struct PendingRecording: Identifiable, Equatable {
+        let id: UUID
+        let createdAt: Date
+        let thumbnail: NSImage?
+
+        static func == (lhs: PendingRecording, rhs: PendingRecording) -> Bool {
+            lhs.id == rhs.id && lhs.createdAt == rhs.createdAt && (lhs.thumbnail != nil) == (rhs.thumbnail != nil)
+        }
+    }
+
+    private(set) var pendingRecordings: [PendingRecording] = []
 
     var flashingClipIDs: Set<UUID> = []
 
@@ -87,6 +103,13 @@ final class AppModel {
     var pendingDeleteExpiry: Duration = DeleteConfirm.expiry
 
     var openSettings: (() -> Void)?
+    var editVideoClip: ((URL) -> Void)?
+    var fitVideoClip: ((URL) -> Void)?
+    var saveFileAs: ((URL) -> Void)?
+    var shareURL: ((URL, NSView?) -> Void)?
+    var pinImageURL: ((URL) -> Void)?
+
+    @ObservationIgnored var isClipMenuOpen = false
 
     var kickRefiners: (@Sendable () async -> Void)?
 
@@ -140,22 +163,25 @@ final class AppModel {
     @ObservationIgnored private(set) var visibleClipIDSet: Set<UUID> = []
 
     private func refreshVisibleClips() {
-        PerfProbe.shared.count("visibleClips.refresh")
-        // `clips` is maintained sorted descending by `createdAt`, so filtering preserves order with no O(N log N) re-sort.
-        let filter = state.filter
-        if let needle = Clip.SearchNeedle(state.searchQuery) {
-            let literal = clips.filter { filter.matches($0) && $0.matchesSearch(needle) }
-            visibleClips = literal + relatedClips(excluding: literal, filter: filter)
-        } else if filter == .recent {
-            visibleClips = clips
-        } else {
-            visibleClips = clips.filter { filter.matches($0) }
-        }
-        visibleClipIDs = visibleClips.map(\.id)
-        visibleClipIDSet = Set(visibleClipIDs)
-        // `clips`, not `visibleClips`: a filtered-out row still exists, and its external edit must survive.
-        if let id = externalEditClipID, !clips.contains(where: { $0.id == id }) {
-            endExternalEdit()
+        PerfProbe.shared.measure("visibleClips.refresh") {
+            // `clips` is maintained sorted descending by `createdAt`, so filtering preserves order with no O(N log N) re-sort.
+            let filter = state.filter
+            if let needle = Clip.SearchNeedle(state.searchQuery) {
+                let literal = PerfProbe.shared.measure("search.literal") {
+                    clips.filter { filter.matches($0) && $0.matchesSearch(needle) }
+                }
+                visibleClips = literal + relatedClips(excluding: literal, filter: filter)
+            } else if filter == .recent {
+                visibleClips = clips
+            } else {
+                visibleClips = clips.filter { filter.matches($0) }
+            }
+            visibleClipIDs = visibleClips.map(\.id)
+            visibleClipIDSet = Set(visibleClipIDs)
+            // `clips`, not `visibleClips`: a filtered-out row still exists, and its external edit must survive.
+            if let id = externalEditClipID, !clips.contains(where: { $0.id == id }) {
+                endExternalEdit()
+            }
         }
     }
 
@@ -172,7 +198,9 @@ final class AppModel {
         meaningTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(150))
             guard !Task.isCancelled else { return }
-            let hits = await meaning.hits(for: query)
+            let hits = await PerfProbe.shared.measureAsync("search.meaning") {
+                await meaning.hits(for: query)
+            }
             guard !Task.isCancelled, let self, state.searchQuery == query, !hits.isEmpty else { return }
             meaningHits = (query, hits)
             refreshVisibleClips()
@@ -589,8 +617,15 @@ final class AppModel {
         state.isEditing && editSession?.clipID == clip.id
     }
 
-    func beginEditing() {
-        guard let clip = selectedClip else { return }
+    func beginEditing(_ clip: Clip? = nil) {
+        guard let clip = clip ?? selectedClip else { return }
+        if clip.isVideoFile, !clip.isMissing, let url = clip.fileURL {
+            openVideoEditor(for: url)
+            return
+        }
+        if state.cursorClipID != clip.id {
+            state.cursorClipID = clip.id
+        }
         if Self.isAnnotatable(clip) {
             beginAnnotating(clip)
             return
@@ -599,6 +634,83 @@ final class AppModel {
         editSession = session
         send(.beginEditing)
         if !state.isEditing { clearEditSession() }
+    }
+
+    func openVideoEditor(for url: URL) {
+        if !state.isPinned { send(.dismiss) }
+        editVideoClip?(url)
+    }
+
+    func revealInFinder(_ clip: Clip) {
+        guard let url = clip.fileURL, FileManager.default.fileExists(atPath: url.path) else {
+            flashFailure(clip.id)
+            return
+        }
+        if !state.isPinned { send(.dismiss) }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    func fitVideo(_ clip: Clip) {
+        guard clip.isVideoFile, let url = clip.fileURL, FileManager.default.fileExists(atPath: url.path) else {
+            flashFailure(clip.id)
+            return
+        }
+        if !state.isPinned { send(.dismiss) }
+        fitVideoClip?(url)
+    }
+
+    func saveClipAs(_ clip: Clip) {
+        if let url = clip.fileURL, FileManager.default.fileExists(atPath: url.path) {
+            if !state.isPinned { send(.dismiss) }
+            saveFileAs?(url)
+            return
+        }
+        guard clip.kind == .image else { return }
+        Task { [weak self] in
+            guard let self, let url = await self.materializeImageURL(for: clip) else {
+                self?.flashFailure(clip.id)
+                return
+            }
+            if !self.state.isPinned { self.send(.dismiss) }
+            self.saveFileAs?(url)
+        }
+    }
+
+    func pinImage(_ clip: Clip) {
+        guard clip.kind == .image else { return }
+        Task { [weak self] in
+            guard let self, let url = await self.materializeImageURL(for: clip) else {
+                self?.flashFailure(clip.id)
+                return
+            }
+            if !self.state.isPinned { self.send(.dismiss) }
+            self.pinImageURL?(url)
+        }
+    }
+
+    func shareClip(_ clip: Clip, from anchorView: NSView?) {
+        if let url = clip.fileURL, FileManager.default.fileExists(atPath: url.path) {
+            shareURL?(url, anchorView)
+            return
+        }
+        guard clip.kind == .image else { return }
+        Task { [weak self] in
+            guard let self, let url = await self.materializeImageURL(for: clip) else {
+                self?.flashFailure(clip.id)
+                return
+            }
+            self.shareURL?(url, anchorView)
+        }
+    }
+
+    private func materializeImageURL(for clip: Clip) async -> URL? {
+        guard let name = clip.blobFilename, let blobs else { return nil }
+        if variant(for: clip)?.id == ImageClipType.annotatedVariantID,
+           let data = derived.annotations.data(clip: clip) {
+            return ClipFile.write(data, extension: "png", at: Date(), in: ClipFile.directory)
+        }
+        let url = await blobs.blobURL(name)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
     func typed(_ text: String) {
@@ -1219,6 +1331,32 @@ final class AppModel {
         }
     }
 
+    func copyOnly(_ clip: Clip) {
+        deliver([clip]) { [weak self] in
+            guard let self else { return nil }
+            return await paste?.deliver(
+                clip,
+                mode: PasteService.Mode(plainOnly: false, autoPaste: false),
+                variant: variant(for: clip),
+                colorFormat: colorFormat(for: clip),
+                to: nil
+            )
+        }
+    }
+
+    func copyPlainOnly(_ clip: Clip) {
+        deliver([clip]) { [weak self] in
+            guard let self else { return nil }
+            return await paste?.deliver(
+                clip,
+                mode: .plainCopyOnly,
+                variant: variant(for: clip),
+                colorFormat: colorFormat(for: clip),
+                to: nil
+            )
+        }
+    }
+
     func copy(_ clip: Clip) {
         let mode: PasteService.Mode =
             modifierFlags().contains(.option) ? .plainCopyOnly : .auto
@@ -1387,16 +1525,88 @@ final class AppModel {
         Task { apply(await paste.copyTranscript(text)) }
     }
 
-    // MARK: Recordings
+    // MARK: Captures
+
+    func beginPendingRecording(id: UUID, thumbnailPNG: Data?) {
+        let image = thumbnailPNG.flatMap(NSImage.init(data:))
+        withAnimation(Motion.contentFade) {
+            pendingRecordings.removeAll { $0.id == id }
+            pendingRecordings.insert(PendingRecording(id: id, createdAt: Date(), thumbnail: image), at: 0)
+        }
+    }
+
+    func cancelPendingRecording(id: UUID) {
+        withAnimation(Motion.contentFade) {
+            pendingRecordings.removeAll { $0.id == id }
+        }
+    }
+
+    func addCapture(_ url: URL, pendingID: UUID? = nil, thumbnailPNG: Data? = nil) async {
+        if Shrink.isVideo(url) {
+            await addRecording(url, pendingID: pendingID, thumbnailPNG: thumbnailPNG)
+        } else {
+            if let pendingID { cancelPendingRecording(id: pendingID) }
+            await addScreenshot(url)
+        }
+    }
+
+    /// Screenshots from Capture Studio (including Draw on Screen ⌘E) land directly as image clips on the shelf.
+    func addScreenshot(_ url: URL) async {
+        guard let store, let blobs else { return }
+        do {
+            let data = try await Task.detached(priority: .userInitiated) {
+                try Data(contentsOf: url)
+            }.value
+            guard !data.isEmpty else { return }
+            let type = Self.imagePasteboardType(for: url)
+            let payload = ClipPayload.image(data: data, type: type)
+            let hash = payload.contentHash
+            let blobFilename: String? = if try await !store.exists(hash: hash) {
+                try await blobs.store(imageData: data, type: type)
+            } else {
+                nil
+            }
+            let capture = try await store.capture(
+                payload,
+                source: Bundle.main.bundleIdentifier ?? "com.ochi.app",
+                blobFilename: blobFilename,
+                hash: hash
+            )
+            await refresh()
+            if !capture.pruned.isEmpty { collectBlobGarbage() }
+            await kickRefiners?()
+        } catch {
+            NSLog("AppModel: could not add a screenshot to the shelf — \(error)")
+        }
+    }
+
+    private static func imagePasteboardType(for url: URL) -> String {
+        switch url.pathExtension.lowercased() {
+        case "jpg", "jpeg": "public.jpeg"
+        case "heic": "public.heic"
+        case "tif", "tiff": "public.tiff"
+        default: "public.png"
+        }
+    }
 
     /// The shelf keeps a still and the path; the movie itself stays where it was saved.
-    func addRecording(_ url: URL) async {
+    func addRecording(_ url: URL, pendingID: UUID? = nil, thumbnailPNG: Data? = nil) async {
+        defer {
+            if let pendingID { cancelPendingRecording(id: pendingID) }
+        }
         guard let store else { return }
         do {
             let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
             var still: String?
-            if let blobs, let png = await Thumbnailer.png(fromVideo: url, maxPixel: BlobStore.thumbnailMaxPixel) {
-                still = try await blobs.store(thumbnail: png)
+            if let blobs {
+                let png: Data? = if let thumbnailPNG {
+                    thumbnailPNG
+                } else {
+                    await Thumbnailer.png(fromVideo: url, maxPixel: BlobStore.thumbnailMaxPixel)
+                }
+                if let png {
+                    still = try await blobs.store(thumbnail: png)
+                }
             }
             _ = try await store.capture(
                 .file(names: [url.lastPathComponent], urls: [url], byteSize: Int64(size)),

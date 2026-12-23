@@ -295,13 +295,18 @@ struct TakeHUD: View {
                     .frame(width: 38, alignment: .leading)
                 Spacer()
                 if !controls {
-                    Text(live ? recorder.resolution : recorder.phase.rawValue)
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.9))
-                        .frame(minWidth: 35)
-                        .padding(.horizontal, 4)
-                        .frame(height: 16)
-                        .background(.white.opacity(0.15), in: RoundedRectangle(cornerRadius: 5))
+                    HStack(spacing: 4) {
+                        if recorder.phase == .finishing {
+                            ProgressView().controlSize(.mini).scaleEffect(0.75)
+                        }
+                        Text(live ? recorder.resolution : (recorder.phase == .finishing ? "Saving…" : recorder.phase.rawValue))
+                    }
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.9))
+                    .frame(minWidth: 35)
+                    .padding(.horizontal, 4)
+                    .frame(height: 16)
+                    .background(.white.opacity(0.15), in: RoundedRectangle(cornerRadius: 5))
                 }
             }
             .padding(.horizontal, 14)
@@ -362,18 +367,36 @@ extension CaptureStudio {
     func recordingSetup() { show("Recording Options", .init(width: 430, height: 420), RecordingSetup(app: self)) }
     func updateHUD() {
         defer { refresh() }
-        guard recorder.isRecording, let screen = recorder.region?.screen ?? activeScreen else {
-            hud?.orderOut(nil)
-            hud = nil
+        guard recorder.isRecording else {
+            for window in huds.values { window.orderOut(nil) }
+            huds.removeAll()
             return
         }
-        guard hud == nil else { return }
-        let frame = TakeHUD.initialFrame(display: screen.frame, cameraHeight: screen.safeAreaInsets.top)
-        let window = panel(TakeHUD(app: self, recorder: recorder), size: frame.size)
-        window.hasShadow = false
-        window.isMovableByWindowBackground = true
-        window.setFrameOrigin(frame.origin)
-        window.orderFrontRegardless()
-        hud = window
+        let screens = NSScreen.screens
+        let liveIDs = Set(screens.map { Region(screen: $0, rect: .zero).displayID })
+        for (id, window) in huds where !liveIDs.contains(id) {
+            window.orderOut(nil)
+            huds.removeValue(forKey: id)
+        }
+        var added = false
+        for screen in screens {
+            let id = Region(screen: screen, rect: .zero).displayID
+            let frame = TakeHUD.initialFrame(display: screen.frame, cameraHeight: screen.safeAreaInsets.top)
+            if let existing = huds[id] {
+                if !existing.isVisible {
+                    existing.setFrameOrigin(frame.origin)
+                    existing.orderFrontRegardless()
+                }
+                continue
+            }
+            let window = panel(TakeHUD(app: self, recorder: recorder), size: frame.size)
+            window.hasShadow = false
+            window.isMovableByWindowBackground = true
+            window.setFrameOrigin(frame.origin)
+            window.orderFrontRegardless()
+            huds[id] = window
+            added = true
+        }
+        if added { recorder.refreshExclusion() }
     }
 }

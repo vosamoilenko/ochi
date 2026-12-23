@@ -163,59 +163,11 @@ struct ResultActions: View {
                     Button(item.canRestore ? "Restore Original…" : "Original unavailable") { app.restore(item) }
                         .disabled(!item.canRestore)
                 }
-                Button("Dismiss") { app.dismiss(item.id) }
             } label: {
                 Image(systemName: "ellipsis.circle")
             }
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("More actions")
         }.font(.system(size: 12, weight: .medium)).buttonStyle(.plain)
-    }
-}
-
-struct Corner: View {
-    let app: CaptureStudio
-    let item: RecentFile
-    @FocusState private var focused: Bool
-    @State private var over = false
-    @State private var shown = true
-    var body: some View {
-        VStack(spacing: 8) {
-            ZStack(alignment: .topTrailing) {
-                Thumbnail(url: item.url).frame(maxWidth: .infinity).frame(height: 105)
-                    .background(.black.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                    .contentShape(Rectangle())
-                    .onDrag {
-                        app.hold(item.id, true)
-                        return NSItemProvider(object: item.url as NSURL)
-                    }
-                    .onTapGesture { app.edit(item) }
-                Button {
-                    app.dismiss(item.id)
-                } label: {
-                    Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).frame(width: 22, height: 22)
-                        .background(.regularMaterial, in: Circle())
-                }.buttonStyle(.plain).padding(5).accessibilityLabel("Dismiss preview")
-            }
-            ZStack {
-                Text(item.description).foregroundStyle(.secondary).monospacedDigit().lineLimit(1).opacity(
-                    shown || over || focused ? 0 : 1)
-                if shown || over || focused { ResultActions(app: app, item: item) }
-            }.frame(height: 20)
-        }.padding(9).frame(width: 242, height: 152).background(
-            .thickMaterial, in: RoundedRectangle(cornerRadius: 17)
-        )
-        .overlay(RoundedRectangle(cornerRadius: 17).stroke(.primary.opacity(0.15)))
-        .focusable().focused($focused)
-        .onChange(of: focused) { app.hold(item.id, focused || over) }
-        .onHover { inside in
-            over = inside
-            app.hold(item.id, inside || focused)
-        }
-        .task {
-            try? await Task.sleep(for: .seconds(1.7))
-            shown = false
-        }
     }
 }
 

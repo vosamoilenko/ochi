@@ -3,14 +3,6 @@ import AppKit
 import ScreenCaptureKit
 import CaptureCore
 
-/// Drops raw sample buffers on a background queue; ScreenCaptureKit requires an active screen output
-/// alongside `SCRecordingOutput` for frames to flow.
-private final class SampleSink: NSObject, SCStreamOutput {
-    func stream(
-        _ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType
-    ) {}
-}
-
 enum RecordingPicker {
     case shortcut(TakeOptions)
     case windowOrApp(TakeOptions)
@@ -42,24 +34,19 @@ extension TakeOptions {
     }
 }
 
-/// Captures screenshots and recordings directly at the selected preset size with ScreenCaptureKit,
-/// so no full-size intermediate file is ever written to disk.
+/// Captures screenshots and recordings directly at the selected preset size and bitrate with ScreenCaptureKit
+/// and a hardware VideoToolbox `AVAssetWriter`, so recordings finish in milliseconds with zero re-muxing.
 @MainActor
-final class Recorder: NSObject, ObservableObject, SCRecordingOutputDelegate, SCContentSharingPickerObserver,
-    SCStreamDelegate
+final class Recorder: NSObject, ObservableObject, SCContentSharingPickerObserver, SCStreamDelegate
 {
-    private struct Session {
-        let stream: SCStream
-        let output: SCRecordingOutput
-        let url: URL
-    }
-
-    private var session: Session?
+    private var stream: SCStream?
+    private var writer: StreamWriter?
     private var pendingPicker: RecordingPicker?
     private var outline: NSWindow?
-    private let sampleSink = SampleSink()
-    var onFile: (URL, String, NSScreen?) -> Void = { _, _, _ in }
-    var onText: (CGImage) -> Void = { _ in }
+    var onFinishing: (_ pendingID: UUID, _ thumbnailPNG: Data?) -> Void = { _, _ in }
+    var onFinishFailed: (_ pendingID: UUID) -> Void = { _ in }
+    var onFile: (_ url: URL, _ detail: String, _ screen: NSScreen?, _ pendingID: UUID?, _ thumbnailPNG: Data?) -> Void = { _, _, _, _, _ in }
+    var onText: (Data) -> Void = { _ in }
     var onRecovery: (URL) -> Void = { _ in }
     private let onEvent: (String) -> Void
     private let onStateChange: (Bool) -> Void
@@ -93,7 +80,7 @@ final class Recorder: NSObject, ObservableObject, SCRecordingOutputDelegate, SCC
             else { return }
             let filter = Exclusion.filter(display: display, in: content)
             self.source = filter
-            try? await session?.stream.updateContentFilter(filter)
+            try? await stream?.updateContentFilter(filter)
         }
     }
 
@@ -111,6 +98,9 @@ final class Recorder: NSObject, ObservableObject, SCRecordingOutputDelegate, SCC
         config.width = Int(pixels.width)
         config.height = Int(pixels.height)
         config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(preset.fps))
+        config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        config.sampleRate = Int(RealtimeAudioMixer.sampleRate)
+        config.channelCount = RealtimeAudioMixer.channelCount
         config.showsCursor = true
         config.captureResolution = .best
         return config
@@ -141,7 +131,7 @@ final class Recorder: NSObject, ObservableObject, SCRecordingOutputDelegate, SCC
                 let image = try await SCScreenshotManager.captureImage(
                     contentFilter: captureFilter, configuration: config)
                 if text {
-                    onText(image)
+                    onText(try await Self.png(image))
                 } else {
                     try await save(image, screen: region.screen)
                 }
@@ -167,7 +157,7 @@ final class Recorder: NSObject, ObservableObject, SCRecordingOutputDelegate, SCC
                 staging,
                 to: Folders.output.appendingPathComponent("Capture \(Folders.timestamp()).png"),
                 tag: Preset.current.id)
-            onFile(file, "\(image.width) × \(image.height) · \(Shrink.formatBytes(Int64(data.count)))", screen)
+            onFile(file, "\(image.width) × \(image.height) · \(Shrink.formatBytes(Int64(data.count)))", screen, nil, nil)
         } catch { onRecovery(staging) }
     }
 
@@ -213,7 +203,6 @@ final class Recorder: NSObject, ObservableObject, SCRecordingOutputDelegate, SCC
     private var setup: SCStreamConfiguration?
     private var preset = Preset.current
     private(set) var region: Region?
-    private var parts = [URL]()
     private var samples = [PointerSample]()
     private var elapsed = 0.0
     private var tick: Timer?
@@ -275,9 +264,9 @@ final class Recorder: NSObject, ObservableObject, SCRecordingOutputDelegate, SCC
         return updated
     }
 
-    private func start() async throws {
+    private func start(resuming: Bool = false) async throws {
         guard let source, let setup else { throw CocoaError(.fileNoSuchFile) }
-        if setup.captureMicrophone {
+        if !resuming, setup.captureMicrophone {
             let authorized = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
             let resolved = TakeOptions.resolveMicrophone(
                 requested: true,
@@ -292,42 +281,59 @@ final class Recorder: NSObject, ObservableObject, SCRecordingOutputDelegate, SCC
         }
         phase = .starting
         ending = .save
-        try Folders.ensureDirectory(Output.staging)
-        let url = Movie.temp()
-        let c = SCRecordingOutputConfiguration()
-        c.outputURL = url
-        c.outputFileType = .mp4
-        c.videoCodecType = .h264
-        let output = SCRecordingOutput(configuration: c, delegate: self)
-        let stream = SCStream(filter: source, configuration: setup, delegate: self)
-        try stream.addStreamOutput(sampleSink, type: .screen, sampleHandlerQueue: .global(qos: .utility))
-        try stream.addRecordingOutput(output)
-        session = Session(stream: stream, output: output, url: url)
+
+        let activeWriter: StreamWriter
+        if resuming, let existing = writer {
+            existing.resume()
+            activeWriter = existing
+        } else {
+            try Folders.ensureDirectory(Output.staging)
+            let url = Movie.temp()
+            let writerConfig = StreamWriter.Configuration(
+                url: url,
+                width: setup.width,
+                height: setup.height,
+                fps: preset.fps,
+                videoKbps: preset.videoKbps,
+                capturesSystemAudio: setup.capturesAudio,
+                capturesMicrophone: setup.captureMicrophone
+            )
+            activeWriter = try StreamWriter(config: writerConfig)
+            writer = activeWriter
+        }
+
+        let newStream = SCStream(filter: source, configuration: setup, delegate: self)
+        try newStream.addStreamOutput(activeWriter, type: .screen, sampleHandlerQueue: activeWriter.queue)
+        if setup.capturesAudio {
+            try newStream.addStreamOutput(activeWriter, type: .audio, sampleHandlerQueue: activeWriter.queue)
+        }
+        if setup.captureMicrophone {
+            try newStream.addStreamOutput(activeWriter, type: .microphone, sampleHandlerQueue: activeWriter.queue)
+        }
+        stream = newStream
         if let region { showOutline(region) }
-        try await stream.startCapture()
+        try await newStream.startCapture()
+        beginLiveClock()
     }
 
-    nonisolated func recordingOutputDidStartRecording(_ output: SCRecordingOutput) {
-        let start = ProcessInfo.processInfo.systemUptime
-        Task { @MainActor in
-            guard self.session?.output === output, self.phase == .starting else { return }
-            self.startTime = start
-            self.phase = .live
-            let demo = self.setup?.showsCursor == false
-            if demo {
-                self.monitor = NSEvent.addGlobalMonitorForEvents(matching: [
-                    .leftMouseDown, .rightMouseDown, .otherMouseDown,
-                ]) { [weak owner = self] event in
-                    owner?.sample(event)
-                }
+    private func beginLiveClock() {
+        guard phase == .starting else { return }
+        startTime = ProcessInfo.processInfo.systemUptime
+        phase = .live
+        let demo = setup?.showsCursor == false
+        if demo {
+            monitor = NSEvent.addGlobalMonitorForEvents(matching: [
+                .leftMouseDown, .rightMouseDown, .otherMouseDown,
+            ]) { [weak owner = self] event in
+                owner?.sample(event)
             }
-            self.sample()
-            let timer = Timer(timeInterval: demo ? 1 / 60 : 0.25, repeats: true) { [weak owner = self] _ in
-                MainActor.assumeIsolated { owner?.sample() }
-            }
-            self.tick = timer
-            RunLoop.main.add(timer, forMode: .common)
         }
+        sample()
+        let timer = Timer(timeInterval: demo ? 1 / 60 : 0.25, repeats: true) { [weak owner = self] _ in
+            MainActor.assumeIsolated { owner?.sample() }
+        }
+        tick = timer
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     private func sample(_ event: NSEvent? = nil) {
@@ -384,94 +390,126 @@ final class Recorder: NSObject, ObservableObject, SCRecordingOutputDelegate, SCC
             stop(.pause)
         } else if phase == .paused {
             phase = .starting
-            Task { do { try await start() } catch { failed(error) } }
+            Task { do { try await start(resuming: true) } catch { failed(error) } }
         }
     }
 
     func stop(_ action: End = .save) {
         guard phase == .live || phase == .paused else { return }
+        let wasLive = phase == .live
+        if wasLive {
+            elapsed += max(0, ProcessInfo.processInfo.systemUptime - startTime)
+        }
         ending = action
         phase = .finishing
         suspend()
-        Task {
-            guard let active = session else {
-                await finish()
-                return
+
+        let activeStream = stream
+        stream = nil
+
+        if action == .pause {
+            writer?.pause()
+            Task {
+                if let activeStream { try? await activeStream.stopCapture() }
+                if self.phase == .finishing, self.ending == .pause {
+                    self.phase = .paused
+                }
             }
-            do { try await active.stream.stopCapture() } catch {
-                if session?.output === active.output { failed(error) }
+            return
+        }
+
+        let activeWriter = writer
+        writer = nil
+
+        if action == .discard || action == .restart {
+            Task {
+                if let activeStream { try? await activeStream.stopCapture() }
+                activeWriter?.cancel()
+                clearRecordingState()
+                if action == .discard {
+                    reset()
+                } else {
+                    do { try await start() } catch { failed(error) }
+                }
+            }
+            return
+        }
+
+        // .save: show the processing card with its live-captured thumbnail immediately,
+        // stop capture, finalize the MP4 (~50-200ms), and publish atomically.
+        let pendingID = UUID()
+        let initialThumb = activeWriter?.currentThumbnailPNG()
+        onFinishing(pendingID, initialThumb)
+
+        let screen = region?.screen
+        let demo = setup?.showsCursor == false
+        let currentPreset = preset
+        let recordedPoints = samples
+        let fallbackDuration = elapsed
+
+        Task {
+            do {
+                if let activeStream {
+                    try? await activeStream.stopCapture()
+                }
+                guard let activeWriter else { throw StreamWriter.WriterError.noFramesCaptured }
+                let result = try await activeWriter.finish()
+                let totalDuration = result.duration > 0 ? result.duration : fallbackDuration
+                let durationLabel = String(format: "%02d:%02d", Int(totalDuration) / 60, Int(totalDuration) % 60)
+
+                var file = result.url
+                var published = false
+                do {
+                    file = try Output.publish(
+                        result.url,
+                        to: Folders.output.appendingPathComponent("Capture \(Folders.timestamp()).mp4"),
+                        tag: currentPreset.id)
+                    published = true
+                } catch {
+                    onRecovery(result.url)
+                }
+
+                if demo {
+                    let finalFile = file
+                    let trimmedPoints = recordedPoints.filter { $0.time <= totalDuration }
+                    do { try await Task.detached { try LocalPath.store(trimmedPoints, for: finalFile) }.value } catch {
+                        onEvent("Pointer track failed to save. Your clean recording is safe.")
+                    }
+                }
+
+                reset()
+                if published {
+                    onFile(
+                        file,
+                        "\(durationLabel) · \(Shrink.formatBytes(Shrink.fileSize(file)))",
+                        screen,
+                        pendingID,
+                        result.thumbnailPNG ?? initialThumb
+                    )
+                    if demo { onDemo(file) }
+                } else {
+                    onFinishFailed(pendingID)
+                }
+            } catch {
+                onFinishFailed(pendingID)
+                failed(error)
             }
         }
     }
 
     nonisolated func stream(_ stream: SCStream, didStopWithError error: Error) {
         Task { @MainActor in
-            guard self.session?.stream === stream else { return }
-            self.suspend()
-            self.phase = .finishing
-            // Give ScreenCaptureKit time to flush its final frames after a system stop.
-            try? await Task.sleep(for: .seconds(5))
-            if self.session?.stream === stream { self.failed(error) }
-        }
-    }
-
-    nonisolated func recordingOutputDidFinishRecording(_ output: SCRecordingOutput) {
-        Task { @MainActor in
-            guard let active = self.session, active.output === output else { return }
-            self.suspend()
-            self.session = nil
-            self.phase = .finishing
-            self.parts.append(active.url)
-            let duration = (try? await AVURLAsset(url: active.url).load(.duration)) ?? output.recordedDuration
-            if duration.seconds.isFinite { self.elapsed += duration.seconds }
-            while let last = self.samples.last, last.time > self.elapsed { self.samples.removeLast() }
-            await self.finish()
-        }
-    }
-
-    private func finish() async {
-        switch ending {
-        case .pause:
-            phase = .paused
-        case .restart, .discard:
-            for file in parts { try? FileManager.default.trashItem(at: file, resultingItemURL: nil) }
-            clearParts()
-            if ending == .discard {
-                reset()
-                return
+            guard self.stream === stream else { return }
+            if self.phase == .live {
+                // System stopped capture (e.g. recorded window closed): save what we captured so far.
+                self.stop(.save)
+            } else {
+                self.failed(error)
             }
-            do { try await start() } catch { failed(error) }
-        case .save:
-            do {
-                let output = try await Movie.join(parts)
-                for file in parts where file != output { try? FileManager.default.removeItem(at: file) }
-                let screen = region?.screen
-                let demo = setup?.showsCursor == false
-                var file = output
-                do {
-                    file = try Output.publish(
-                        output, to: Folders.output.appendingPathComponent("Capture \(Folders.timestamp()).mp4"),
-                        tag: preset.id)
-                } catch { onRecovery(output) }
-                let duration = String(format: "%02d:%02d", Int(elapsed) / 60, Int(elapsed) % 60)
-                if demo {
-                    let points = samples
-                    let finalFile = file
-                    do { try await Task.detached { try LocalPath.store(points, for: finalFile) }.value } catch {
-                        onEvent("Pointer track failed to save. Your clean recording is safe.")
-                    }
-                }
-                reset()
-                if file != output {
-                    onFile(file, "\(duration) · \(Shrink.formatBytes(Shrink.fileSize(file)))", screen)
-                }
-                if demo { onDemo(file) }
-            } catch { failed(error) }
         }
     }
 
-    private func clearParts() {
-        parts = []
+    private func clearRecordingState() {
         samples = []
         elapsed = 0
         seconds = 0
@@ -479,24 +517,28 @@ final class Recorder: NSObject, ObservableObject, SCRecordingOutputDelegate, SCC
 
     private func reset() {
         suspend()
-        session = nil
+        stream = nil
+        writer = nil
         source = nil
         setup = nil
         region = nil
-        clearParts()
+        clearRecordingState()
         phase = .idle
     }
 
     private func failed(_ error: Error) {
-        let saved = parts + (session.map { [$0.url] } ?? [])
-        if let stream = session?.stream { Task { try? await stream.stopCapture() } }
+        let activeStream = stream
+        let activeWriter = writer
+        stream = nil
+        writer = nil
+        if let activeStream { Task { try? await activeStream.stopCapture() } }
+        if let activeWriter {
+            let staging = activeWriter.url
+            activeWriter.cancel()
+            if Shrink.fileSize(staging) > 0 { onRecovery(staging) }
+        }
         reset()
-        for file in saved where Shrink.fileSize(file) > 0 { onRecovery(file) }
         onEvent("Recording failed. \(error.localizedDescription)")
-    }
-
-    nonisolated func recordingOutput(_ output: SCRecordingOutput, didFailWithError error: Error) {
-        Task { @MainActor in if self.session?.output === output { self.failed(error) } }
     }
 
     func recordWithSystemPicker(_ request: RecordingPicker) {
