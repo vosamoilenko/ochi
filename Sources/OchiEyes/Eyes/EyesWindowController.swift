@@ -45,7 +45,14 @@ final class EyesWindowController {
 
     init(settings: EyesSettings = EyesSettings(), model: EyesModel? = nil) {
         self.settings = settings
-        self.model = model ?? EyesModel(settings: settings)
+        let resolvedModel = model ?? EyesModel(settings: settings)
+        self.model = resolvedModel
+        resolvedModel.onRenderDidChange = { [weak self] in
+            guard let self else { return }
+            for panel in self.panels.values where panel.isVisible {
+                panel.contentView?.needsDisplay = true
+            }
+        }
     }
 
     var isVisible: Bool {

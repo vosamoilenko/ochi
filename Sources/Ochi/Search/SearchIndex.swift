@@ -80,9 +80,9 @@ actor SearchIndex {
         }
 
         if !deadRows.isEmpty {
-            // Fast path: when removing a small fraction of rows, swap-remove with the tail and
+            // Fast path: when removing up to 25% of rows, swap-remove with the live tail and
             // patch only the moved slots + ftruncate instead of rewriting the whole vector file.
-            if deadRows.count <= max(32, ids.count / 16), try swapRemoveOnDisk(deadRows: deadRows) {
+            if deadRows.count <= max(32, ids.count / 4), try swapRemoveOnDisk(deadRows: deadRows) {
                 // In-place compaction + truncate succeeded.
             } else {
                 compact(keeping: { live.contains($0) && !stale.contains($0) })

@@ -285,25 +285,29 @@ enum Redaction {
                         && buf[i &+ 3] == 0x49 && buf[i &+ 4] == 0x4E && buf[i &+ 5] == 0x20
                     {
                         f.pem = true
-                    } else if matchesCI(buf, at: i, n: n, "bearer") {
+                    } else if matchesCI(buf, at: i, n: n, "bearer"), i + 6 < n, buf[i &+ 6] <= 0x20 {
                         f.named = true
                     }
                 case 0x62: // 'b' -> bearer
-                    if matchesCI(buf, at: i, n: n, "bearer") { f.named = true }
+                    if matchesCI(buf, at: i, n: n, "bearer"), i + 6 < n, buf[i &+ 6] <= 0x20 {
+                        f.named = true
+                    }
                 case 0x73, 0x53: // 's'/'S' -> sk-/sk_, secret
                     if b == 0x73 && i + 2 < n && buf[i &+ 1] == 0x6B
                         && (buf[i &+ 2] == 0x2D || buf[i &+ 2] == 0x5F)
                     {
                         f.prefixedKey = true
-                    } else if matchesCI(buf, at: i, n: n, "secret") {
+                    } else if matchesCI(buf, at: i, n: n, "secret"), hasDelimiterSoon(buf, from: i &+ 6, n: n) {
                         f.named = true
                     }
-                case 0x70, 0x50: // 'p'/'P' -> pk-/pk_, pass, private
+                case 0x70, 0x50: // 'p'/'P' -> pk-/pk_, pass, private_key
                     if b == 0x70 && i + 2 < n && buf[i &+ 1] == 0x6B
                         && (buf[i &+ 2] == 0x2D || buf[i &+ 2] == 0x5F)
                     {
                         f.prefixedKey = true
-                    } else if matchesCI(buf, at: i, n: n, "pass") || matchesCI(buf, at: i, n: n, "private") {
+                    } else if matchesCI(buf, at: i, n: n, "pass"), hasDelimiterSoon(buf, from: i &+ 4, n: n) {
+                        f.named = true
+                    } else if matchesCI(buf, at: i, n: n, "private"), hasDelimiterSoon(buf, from: i &+ 7, n: n) {
                         f.named = true
                     }
                 case 0x72: // 'r' -> rk-/rk_
@@ -329,20 +333,24 @@ enum Redaction {
                     if i + 3 < n && buf[i &+ 1] == 0x70 && buf[i &+ 2] == 0x6D && buf[i &+ 3] == 0x5F {
                         f.vendorToken = true
                     }
-                case 0x41, 0x61: // 'A'/'a' -> AIza, AKIA, ASIA, api, access
+                case 0x41, 0x61: // 'A'/'a' -> AIza, AKIA, ASIA, api_key, access_key
                     if b == 0x41 {
                         if matchesExact(buf, at: i, n: n, "AIza") { f.vendorToken = true }
                         else if matchesExact(buf, at: i, n: n, "AKIA") || matchesExact(buf, at: i, n: n, "ASIA") {
                             f.aws = true
                         }
                     }
-                    if matchesCI(buf, at: i, n: n, "api") || matchesCI(buf, at: i, n: n, "access") {
+                    if (matchesCI(buf, at: i, n: n, "api") && hasDelimiterSoon(buf, from: i &+ 3, n: n))
+                        || (matchesCI(buf, at: i, n: n, "access") && hasDelimiterSoon(buf, from: i &+ 6, n: n))
+                    {
                         f.named = true
                     }
                 case 0x65: // 'e' -> eyJ
                     if i + 2 < n && buf[i &+ 1] == 0x79 && buf[i &+ 2] == 0x4A { f.jwt = true }
                 case 0x74, 0x54: // 't'/'T' -> token
-                    if matchesCI(buf, at: i, n: n, "token") { f.named = true }
+                    if matchesCI(buf, at: i, n: n, "token"), hasDelimiterSoon(buf, from: i &+ 5, n: n) {
+                        f.named = true
+                    }
                 case 0x3A: // ':' -> :// (check user:pass@ only when URL scheme present)
                     if i + 2 < n && buf[i &+ 1] == 0x2F && buf[i &+ 2] == 0x2F {
                         // Only trigger named regex if an '@' follows (basic-auth URL `user:pass@host`).
@@ -392,6 +400,20 @@ enum Redaction {
             for j in 0..<len where (buf[i &+ j] | 0x20) != l[j] { return false }
             return true
         }
+    }
+
+    /// Checks whether `:` or `=` appears within 20 bytes (matching `password: ...`, `api_key=...`, `"token": ...`).
+    @inline(__always)
+    private static func hasDelimiterSoon(_ buf: UnsafeBufferPointer<UInt8>, from start: Int, n: Int) -> Bool {
+        let end = min(start &+ 20, n)
+        var j = start
+        while j < end {
+            let c = buf[j]
+            if c == 0x3A || c == 0x3D { return true }
+            if c == 0x0A || c == 0x0D { return false }
+            j &+= 1
+        }
+        return false
     }
 
     /// One unbroken word mixing cases, digits and symbols (or high-transition random characters) is

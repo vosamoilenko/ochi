@@ -15,7 +15,15 @@ final class EyesModel: EyesEventSink {
     /// What the view draws. Recomputed once per frame from the state the reducer just returned,
     /// rather than by the view from the state, so the view cannot accidentally become a second
     /// place where a mood is turned into geometry.
-    private(set) var render: EyesRender
+    private(set) var render: EyesRender {
+        didSet {
+            if render != oldValue {
+                onRenderDidChange?()
+            }
+        }
+    }
+
+    @ObservationIgnored var onRenderDidChange: (() -> Void)?
 
     private(set) var state: EyesState
     /// Read by the model on every frame, written by the window controller when the preference

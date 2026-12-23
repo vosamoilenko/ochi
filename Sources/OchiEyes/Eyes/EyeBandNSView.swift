@@ -15,7 +15,6 @@ final class EyeBandNSView: NSView {
     private var settings: EyesSettings
     private var cutoutWidth: CGFloat
     private var metrics: NotchMetrics
-    private var isObserving = false
 
     init(
         model: EyesModel,
@@ -47,32 +46,7 @@ final class EyeBandNSView: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window != nil {
-            startObserving()
             needsDisplay = true
-        } else {
-            isObserving = false
-        }
-    }
-
-    private func startObserving() {
-        guard !isObserving else { return }
-        isObserving = true
-        observeRender()
-    }
-
-    private func observeRender() {
-        guard isObserving, window != nil else {
-            isObserving = false
-            return
-        }
-        withObservationTracking {
-            _ = model.render
-        } onChange: { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self, self.isObserving, self.window != nil else { return }
-                self.needsDisplay = true
-                self.observeRender()
-            }
         }
     }
 
