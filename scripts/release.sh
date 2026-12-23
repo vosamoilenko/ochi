@@ -41,6 +41,15 @@ cp Resources/quick-action/Info.plist Resources/quick-action/document.wflow "${PK
 codesign --verify --deep --strict "${PKG}/Ochi.app"
 ditto -c -k --sequesterRsrc --keepParent "${PKG}" "${ZIP}"
 
+if [ -n "${NOTARY_PROFILE:-}" ]; then
+  echo "==> notarizing ${ZIP} with keychain profile ${NOTARY_PROFILE}"
+  xcrun notarytool submit "${ZIP}" --keychain-profile "${NOTARY_PROFILE}" --wait
+  xcrun stapler staple "${PKG}/Ochi.app"
+  xcrun stapler validate "${PKG}/Ochi.app"
+  rm -f "${ZIP}"
+  ditto -c -k --sequesterRsrc --keepParent "${PKG}" "${ZIP}"
+fi
+
 # Round-trip verify the zip signature and confirm executable is Ochi (not CLI)
 VERIFY="${STAGE}/verify"
 mkdir -p "${VERIFY}"

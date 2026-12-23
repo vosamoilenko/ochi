@@ -80,38 +80,8 @@ impl ClipStore {
             CREATE INDEX IF NOT EXISTS idx_clips_kind_updated ON clips(kind, updated_at DESC);
             CREATE INDEX IF NOT EXISTS idx_clips_kind_pinned_updated ON clips(kind ASC, pinned ASC, updated_at ASC);
             CREATE INDEX IF NOT EXISTS idx_clips_hash ON clips(content_hash);
-            CREATE VIRTUAL TABLE IF NOT EXISTS clips_fts USING fts5(
-                text,
-                ocr_text,
-                source_app,
-                content='clips',
-                content_rowid='rowid',
-                tokenize='trigram'
-            );
-            CREATE TRIGGER IF NOT EXISTS clips_fts_ai AFTER INSERT ON clips BEGIN
-                INSERT INTO clips_fts(rowid, text, ocr_text, source_app)
-                VALUES (new.rowid, new.text, COALESCE(new.ocr_text, ''), COALESCE(new.source_app, ''));
-            END;
-            CREATE TRIGGER IF NOT EXISTS clips_fts_ad AFTER DELETE ON clips BEGIN
-                INSERT INTO clips_fts(clips_fts, rowid, text, ocr_text, source_app)
-                VALUES ('delete', old.rowid, old.text, COALESCE(old.ocr_text, ''), COALESCE(old.source_app, ''));
-            END;
-            CREATE TRIGGER IF NOT EXISTS clips_fts_au AFTER UPDATE ON clips BEGIN
-                INSERT INTO clips_fts(clips_fts, rowid, text, ocr_text, source_app)
-                VALUES ('delete', old.rowid, old.text, COALESCE(old.ocr_text, ''), COALESCE(old.source_app, ''));
-                INSERT INTO clips_fts(rowid, text, ocr_text, source_app)
-                VALUES (new.rowid, new.text, COALESCE(new.ocr_text, ''), COALESCE(new.source_app, ''));
-            END;
             ",
         )?;
-        // Backfill FTS5 index once when opening a pre-existing database that predates clips_fts.
-        let clips_count: i64 = conn.query_row("SELECT COUNT(*) FROM clips", [], |r| r.get(0))?;
-        if clips_count > 0 {
-            let fts_count: i64 = conn.query_row("SELECT COUNT(*) FROM clips_fts", [], |r| r.get(0))?;
-            if fts_count == 0 {
-                conn.execute("INSERT INTO clips_fts(clips_fts) VALUES('rebuild')", [])?;
-            }
-        }
         Ok(())
     }
 
@@ -230,16 +200,11 @@ impl ClipStore {
             bind_values.push(rusqlite::types::Value::Text(k.as_str().to_string()));
         }
         if let Some(pattern) = q {
-            if let Some(fts_query) = build_fts_query(pattern) {
-                sql.push_str(" AND rowid IN (SELECT rowid FROM clips_fts WHERE clips_fts MATCH ?)");
-                bind_values.push(rusqlite::types::Value::Text(fts_query));
-            } else {
-                let like = format!("%{}%", pattern.to_lowercase());
-                sql.push_str(" AND (lower(text) LIKE ? OR lower(COALESCE(ocr_text, '')) LIKE ? OR lower(COALESCE(source_app, '')) LIKE ?)");
-                bind_values.push(rusqlite::types::Value::Text(like.clone()));
-                bind_values.push(rusqlite::types::Value::Text(like.clone()));
-                bind_values.push(rusqlite::types::Value::Text(like));
-            }
+            let like = format!("%{}%", pattern.to_lowercase());
+            sql.push_str(" AND (lower(text) LIKE ? OR lower(COALESCE(ocr_text, '')) LIKE ? OR lower(COALESCE(source_app, '')) LIKE ?)");
+            bind_values.push(rusqlite::types::Value::Text(like.clone()));
+            bind_values.push(rusqlite::types::Value::Text(like.clone()));
+            bind_values.push(rusqlite::types::Value::Text(like));
         }
 
         sql.push_str(" ORDER BY pinned DESC, updated_at DESC, rowid DESC LIMIT ?");
@@ -391,14 +356,6 @@ fn row_to_clip(row: &rusqlite::Row<'_>) -> rusqlite::Result<ClipRecord> {
         expires_at: row.get(13)?,
         content_hash: row.get(14)?,
     })
-}
-
-fn build_fts_query(pattern: &str) -> Option<String> {
-    if pattern.chars().count() < 3 {
-        return None;
-    }
-    let escaped = pattern.replace('"', "\"\"");
-    Some(format!("\"{escaped}\""))
 }
 
 fn dir_size(dir: &Path) -> u64 {
