@@ -1,5 +1,5 @@
 import AppKit
-@preconcurrency import AVFoundation
+import FluidAudio
 import Foundation
 import Observation
 
@@ -38,6 +38,8 @@ final class TranscribeSession {
     private let makeProvider: @MainActor () -> any TranscriptionProvider
 
     private var recorder: MicRecorder?
+    private var activeProvider: (any TranscriptionProvider)?
+    private var activeReuse: BatchWindowReuseContext?
     /// Read at `startRecording`: by the time the transcript lands the user may have clicked elsewhere.
     private var dictationTarget: NSRunningApplication?
     private var liveTask: Task<Void, Never>?
@@ -65,9 +67,13 @@ final class TranscribeSession {
 
     private func startRecording() {
         guard state == .idle || isFailure(state) else { return }
-        let recorder = MicRecorder(deviceUID: inputDeviceUID.isEmpty ? nil : inputDeviceUID)
+        let provider = makeProvider()
+        let recorder = MicRecorder(
+            deviceUID: inputDeviceUID.isEmpty ? nil : inputDeviceUID,
+            writesAudioFile: !provider.prefersAudioSamples
+        )
         do {
-            let buffers = try recorder.start(
+            let stream = try recorder.start(
                 onLive: { [weak self, weak recorder] in
                     guard let self, let recorder, self.recorder === recorder else { return }
                     self.micIsLive()
@@ -79,13 +85,24 @@ final class TranscribeSession {
                 }
             )
             self.recorder = recorder
+            self.activeProvider = provider
+            let reuse = BatchWindowReuseContext(maximumEntries: 32)
+            self.activeReuse = reuse
             dictationTarget = NSWorkspace.shared.frontmostApplication
             state = .recording(live: "")
-            if Preferences.shared.viz.showsLiveTranscript {
+            let showsCaptions = Preferences.shared.viz.showsLiveTranscript
+            // Always warm Parakeet and pre-decode completed 15 s windows while recording for sample-based
+            // providers; also run live captions when enabled for file-based providers.
+            if provider.prefersAudioSamples || showsCaptions {
                 liveTask = Task.detached(priority: .userInitiated) { [weak self, weak recorder] in
                     guard !Task.isCancelled else { return }
                     // A failed preview must still allow the complete recording to be transcribed on stop.
-                    try? await LiveTranscription.run(buffers: buffers) { [weak self, weak recorder] text in
+                    try? await LiveTranscription.run(
+                        samples: stream.samples,
+                        updates: stream.updates,
+                        reuse: reuse,
+                        publishCaptions: showsCaptions
+                    ) { [weak self, weak recorder] text in
                         guard let self, let recorder, self.recorder === recorder else { return }
                         self.state = .recording(live: text)
                     }
@@ -116,15 +133,20 @@ final class TranscribeSession {
         guard isRecording, let recorder else { return }
         // Cancel before stopping the recorder so the drained tail buffer never launches a live ML pass
         // that contends on ANE with the final transcription.
-        liveTask?.cancel()
+        let pendingLive = liveTask
+        pendingLive?.cancel()
         liveTask = nil
-        let url = recorder.stop()
+        let recording = recorder.stopRecording()
         let frames = recorder.frameCount
         self.recorder = nil
+        let provider = activeProvider ?? makeProvider()
+        activeProvider = nil
+        let reuse = activeReuse
+        activeReuse = nil
         recordingStartedAt = nil
         endMicWait()
 
-        guard let url else {
+        guard let recording else {
             state = .failed(
                 frames == 0
                     ? "The microphone could not be started."
@@ -137,18 +159,44 @@ final class TranscribeSession {
         let target = dictationTarget
         dictationTarget = nil
         work = Task { [weak self] in
-            await self?.finishRecording(url, into: target)
+            await self?.finishRecording(
+                recording,
+                provider: provider,
+                reuse: reuse,
+                pendingLive: pendingLive,
+                into: target
+            )
         }
     }
 
-    private func finishRecording(_ url: URL, into target: NSRunningApplication?) async {
+    func finishRecording(
+        _ recording: MicRecorder.Recording,
+        provider: any TranscriptionProvider,
+        reuse: BatchWindowReuseContext?,
+        pendingLive: Task<Void, Never>?,
+        into target: NSRunningApplication?
+    ) async {
         defer {
-            try? FileManager.default.removeItem(at: url)
+            if case .file(let url) = recording {
+                try? FileManager.default.removeItem(at: url)
+            }
             stopWatchingDownloads()
         }
         watchDownloads()
         do {
-            let text = TranscriptFormatter.plain(try await makeProvider().transcribe(fileURL: url))
+            // Let any in-flight cancelled Parakeet preview step finish (~0-40 ms) so the final pass
+            // never contends on the ANE and sees any window just committed to `reuse`.
+            if provider.prefersAudioSamples {
+                await pendingLive?.value
+            }
+            let segments: [TranscriptSegment]
+            switch recording {
+            case .samples(let samples):
+                segments = try await provider.transcribe(samples: samples, reuse: reuse)
+            case .file(let url):
+                segments = try await provider.transcribe(fileURL: url)
+            }
+            let text = TranscriptFormatter.plain(segments)
             guard !text.isEmpty else {
                 throw TranscriptionError("No speech was found.")
             }
@@ -190,8 +238,10 @@ final class TranscribeSession {
         liveTask?.cancel()
         liveTask = nil
         if isRecording {
-            recorder?.stop().map { try? FileManager.default.removeItem(at: $0) }
+            recorder?.discard()
             recorder = nil
+            activeProvider = nil
+            activeReuse = nil
             recordingStartedAt = nil
             dictationTarget = nil
             endMicWait()

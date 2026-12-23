@@ -1,10 +1,17 @@
-@preconcurrency import AVFoundation
 import FluidAudio
 import Foundation
 
 enum LiveTranscription {
-    // The default waits for 11 seconds plus 2 of lookahead before emitting any text.
-    static let config = SlidingWindowAsrConfig(chunkSeconds: 0.8, rightContextSeconds: 0.48)
+    /// Minimum audio before emitting a first live preview (0.5 s at 16 kHz).
+    static let minimumPreviewSamples = 8_000
+    /// New audio required between incremental live preview passes (0.5 s at 16 kHz).
+    static let previewStrideSamples = 8_000
+    /// Cooldown between live preview passes so the ANE stays cool and responsive.
+    static let previewMinimumInterval: Duration = .milliseconds(500)
+    /// When captions are off, pre-decode completed 15 s Parakeet windows into `BatchWindowReuseContext`
+    /// so stopping a long recording only decodes the trailing window (~160 ms).
+    static let checkpointStartSamples = 16_000 * 16
+    static let checkpointStrideSamples = 16_000 * 14
 
     /// Each snapshot can revise the last word. Keep only the tail that can fit in the recording UI.
     static func preview(confirmed: String, volatile: String) -> String {
@@ -15,116 +22,58 @@ enum LiveTranscription {
         return String(parts.filter { !$0.isEmpty }.joined(separator: " ").suffix(limit))
     }
 
+    /// Runs Parakeet TDT v3 incrementally over the growing 16 kHz recording, populating `reuse` so completed
+    /// 15 s windows are already cached when the user stops speaking.
     static func run(
-        buffers: AsyncStream<AVAudioPCMBuffer>,
+        samples: @escaping @Sendable () -> [Float],
+        updates: AsyncStream<Int>,
+        reuse: BatchWindowReuseContext,
+        publishCaptions: Bool,
         onText: @escaping @MainActor (String) -> Void
     ) async throws {
         await SpeechModels.shared.acquire()
         defer { Task { await SpeechModels.shared.release() } }
-        // Prioritize Parakeet before warming the preview decoder so a cold start does not split ANE compile time
-        // away from the model that actually produces the final paste.
         let models = try await SpeechModels.shared.asrModels()
         try Task.checkCancellation()
-        if let local = await SpeechModels.shared.prepareCachedPreview() {
-            await withTaskCancellationHandler {
-                await local.value
-            } onCancel: {
-                local.cancel()
-            }
-        }
-        try Task.checkCancellation()
-        if let manager = await SpeechModels.shared.takePreview() {
-            defer { Task(priority: .utility) { await SpeechModels.shared.returnPreview(manager) } }
-            try await streamEnglish(manager, models: models, buffers: buffers, onText: onText)
-            return
-        }
 
-        await SpeechModels.shared.preparePreview()
-        let manager = SlidingWindowAsrManager(config: config)
-        try await manager.loadModels(models)
-        try await manager.startStreaming(source: .microphone)
-        let updates = await manager.transcriptionUpdates
-        let pump = Task {
-            var previous = ""
-            for await update in updates {
-                guard !Task.isCancelled else { return }
-                let text = preview(confirmed: update.confirmedTranscript, volatile: update.volatileTranscript)
-                guard !text.isEmpty, text != previous else { continue }
-                previous = text
-                await onText(text)
-            }
-        }
+        let manager = AsrManager(config: ParakeetTranscriptionProvider.asrConfig, models: models)
+        let decoderLayers = await manager.decoderLayerCount
 
-        // MicRecorder buffers the newest audio while the model loads. A single consumer keeps it in order.
-        for await buffer in buffers {
-            guard !Task.isCancelled else { break }
-            await manager.streamAudio(buffer)
-        }
-        pump.cancel()
-        await manager.cancel()
-    }
+        var lastDecodedCount = 0
+        var lastDecodedAt = ContinuousClock.now - previewMinimumInterval
+        var nextCheckpoint = checkpointStartSamples
+        var previousPreview = ""
 
-    private static func streamEnglish(
-        _ manager: StreamingNemotronAsrManager,
-        models: AsrModels,
-        buffers: AsyncStream<AVAudioPCMBuffer>,
-        onText: @escaping @MainActor (String) -> Void
-    ) async throws {
-        let (updates, continuation) = AsyncStream.makeStream(of: String.self, bufferingPolicy: .bufferingNewest(1))
-        await manager.setPartialCallback { continuation.yield($0) }
-        let pump = Task {
-            var previous = ""
-            for await snapshot in updates {
-                guard !Task.isCancelled else { return }
-                let text = preview(confirmed: "", volatile: snapshot)
-                guard !text.isEmpty, text != previous else { continue }
-                previous = text
-                await onText(text)
-            }
-        }
-        defer {
-            continuation.finish()
-            pump.cancel()
-        }
-        var opening = Opening()
-        for await buffer in buffers {
+        for await totalCount in updates {
             try Task.checkCancellation()
-            _ = try await manager.process(audioBuffer: buffer)
-            guard let samples = opening.append(buffer),
-                  await manager.getPartialTranscript().isEmpty,
-                  let draft = try? await firstWords(samples, models: models),
-                  !Task.isCancelled else { continue }
-            continuation.yield(draft)
-        }
-    }
-
-    /// Try Parakeet once between Nemotron's first two chunks if the first one was silent.
-    struct Opening {
-        private let converter = AudioConverter()
-        private var samples: [Float] = []
-        private var done = false
-
-        mutating func append(_ buffer: AVAudioPCMBuffer) -> [Float]? {
-            guard !done else { return nil }
-            guard let audio = try? converter.resampleBuffer(buffer) else {
-                done = true
-                return nil
+            if publishCaptions {
+                guard totalCount >= minimumPreviewSamples,
+                      totalCount - lastDecodedCount >= previewStrideSamples,
+                      ContinuousClock.now - lastDecodedAt >= previewMinimumInterval
+                else { continue }
+            } else {
+                guard totalCount >= nextCheckpoint else { continue }
             }
-            let limit = 12_800 // 800 ms at 16 kHz
-            if samples.isEmpty { samples.reserveCapacity(limit) }
-            samples.append(contentsOf: audio.prefix(limit - samples.count))
-            guard samples.count == limit else { return nil }
-            done = true
-            defer { samples = [] }
-            return samples
-        }
-    }
 
-    private static func firstWords(_ samples: [Float], models: AsrModels) async throws -> String {
-        try Task.checkCancellation()
-        let manager = AsrManager()
-        try await manager.loadModels(models)
-        var decoder = TdtDecoderState.make(decoderLayers: await manager.decoderLayerCount)
-        return try await manager.transcribe(samples, decoderState: &decoder).text
+            let snapshot = samples()
+            guard snapshot.count >= minimumPreviewSamples else { continue }
+            var decoder = TdtDecoderState.make(decoderLayers: decoderLayers)
+            let result = try await manager.transcribe(snapshot, decoderState: &decoder, reuse: reuse)
+            try Task.checkCancellation()
+
+            lastDecodedCount = snapshot.count
+            lastDecodedAt = .now
+            if publishCaptions {
+                let text = preview(confirmed: "", volatile: result.text)
+                if !text.isEmpty, text != previousPreview {
+                    previousPreview = text
+                    await onText(text)
+                }
+            } else {
+                while nextCheckpoint <= snapshot.count {
+                    nextCheckpoint += checkpointStrideSamples
+                }
+            }
+        }
     }
 }

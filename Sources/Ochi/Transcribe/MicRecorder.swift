@@ -1,19 +1,61 @@
 import AVFoundation
 import CoreAudio
+import FluidAudio
 import Synchronization
+
+/// Resamples incoming microphone buffers to 16 kHz mono Float32 on the capture drain thread so
+/// live preview and final Parakeet transcription read directly from memory without an `.m4a` round-trip.
+final class SampleAccumulator: @unchecked Sendable {
+    static let sampleRate: Double = 16_000
+
+    private let converter = AudioConverter(resamplerQuality: .balanced)
+    private let samples = Mutex<[Float]>([])
+
+    @discardableResult
+    func append(_ buffer: AVAudioPCMBuffer) -> Int {
+        guard let resampled = try? converter.resampleBuffer(buffer), !resampled.isEmpty else {
+            return count
+        }
+        return samples.withLock { store in
+            store.append(contentsOf: resampled)
+            return store.count
+        }
+    }
+
+    var count: Int {
+        samples.withLock { $0.count }
+    }
+
+    func snapshot() -> [Float] {
+        samples.withLock { $0 }
+    }
+
+    func takeAll() -> [Float] {
+        samples.withLock { store in
+            let all = store
+            store = []
+            return all
+        }
+    }
+}
 
 @MainActor
 final class MicRecorder {
+    enum Recording: Sendable {
+        case samples([Float])
+        case file(URL)
+    }
+
     private let deviceUID: String?
+    private let writesAudioFile: Bool
     private var sidecar: AudioSidecar?
+    private var accumulator: SampleAccumulator?
     private var rig: MicRig?
-    private var continuation: AsyncStream<AVAudioPCMBuffer>.Continuation?
+    private var continuation: AsyncStream<Int>.Continuation?
     private(set) var sidecarURL: URL?
 
     private nonisolated let frames = FrameCounter()
     nonisolated var frameCount: Int64 { frames.value }
-
-    static let previewBacklog = 16
 
     private final class FrameCounter: @unchecked Sendable {
         private let lock = NSLock()
@@ -34,8 +76,9 @@ final class MicRecorder {
         }
     }
 
-    init(deviceUID: String? = nil) {
+    init(deviceUID: String? = nil, writesAudioFile: Bool = true) {
         self.deviceUID = deviceUID
+        self.writesAudioFile = writesAudioFile
     }
 
     nonisolated let meter = MicMeter()
@@ -43,14 +86,25 @@ final class MicRecorder {
     func start(
         onLive: @escaping @MainActor () -> Void,
         onFailure: @escaping @MainActor (String) -> Void
-    ) throws -> sending AsyncStream<AVAudioPCMBuffer> {
-        let sidecar = try AudioSidecar(prefix: "notch-mic")
-        self.sidecar = sidecar
-        sidecarURL = sidecar.url
+    ) throws -> (updates: AsyncStream<Int>, samples: @Sendable () -> [Float]) {
+        let sidecar: AudioSidecar?
+        if writesAudioFile {
+            let created = try AudioSidecar(prefix: "notch-mic")
+            sidecar = created
+            self.sidecar = created
+            sidecarURL = created.url
+        } else {
+            sidecar = nil
+            self.sidecar = nil
+            sidecarURL = nil
+        }
+
+        let accumulator = SampleAccumulator()
+        self.accumulator = accumulator
 
         let (stream, continuation) = AsyncStream.makeStream(
-            of: AVAudioPCMBuffer.self,
-            bufferingPolicy: .bufferingNewest(Self.previewBacklog)
+            of: Int.self,
+            bufferingPolicy: .bufferingNewest(1)
         )
         self.continuation = continuation
 
@@ -64,9 +118,10 @@ final class MicRecorder {
                 if frames.add(Int64(handedOver.frameLength)).previous == 0 {
                     Task { @MainActor in onLive() }
                 }
-                sidecar.write(handedOver)
+                sidecar?.write(handedOver)
                 AudioLevels.measure(handedOver, into: meter)
-                continuation.yield(handedOver)
+                let totalSamples = accumulator.append(handedOver)
+                continuation.yield(totalSamples)
             },
             onFailure: { message in
                 Task { @MainActor in onFailure(message) }
@@ -74,10 +129,10 @@ final class MicRecorder {
         )
         self.rig = rig
         rig.start()
-        return stream
+        return (stream, { accumulator.snapshot() })
     }
 
-    func stop() -> URL? {
+    func stopRecording() -> Recording? {
         rig?.stop()
         rig = nil
         sidecar?.close()
@@ -85,13 +140,36 @@ final class MicRecorder {
         continuation?.finish()
         continuation = nil
         meter.reset()
-        guard let url = sidecarURL else { return nil }
-        sidecarURL = nil
-        guard Self.duration(of: url) >= Self.minimumDuration else {
-            try? FileManager.default.removeItem(at: url)
+        let samples = accumulator?.takeAll() ?? []
+        accumulator = nil
+        if let url = sidecarURL {
+            sidecarURL = nil
+            guard Self.duration(of: url) >= Self.minimumDuration else {
+                try? FileManager.default.removeItem(at: url)
+                return nil
+            }
+            return .file(url)
+        }
+        guard Double(samples.count) / SampleAccumulator.sampleRate >= Self.minimumDuration else {
             return nil
         }
-        return url
+        return .samples(samples)
+    }
+
+    func discard() {
+        rig?.stop()
+        rig = nil
+        sidecar?.close()
+        sidecar = nil
+        continuation?.finish()
+        continuation = nil
+        meter.reset()
+        _ = accumulator?.takeAll()
+        accumulator = nil
+        if let url = sidecarURL {
+            sidecarURL = nil
+            try? FileManager.default.removeItem(at: url)
+        }
     }
 
     static let minimumDuration: TimeInterval = 0.3
