@@ -210,7 +210,7 @@ impl ClipStore {
         sql.push_str(" ORDER BY pinned DESC, updated_at DESC, rowid DESC LIMIT ?");
         bind_values.push(rusqlite::types::Value::Integer(limit as i64));
 
-        let mut stmt = self.conn.prepare(&sql)?;
+        let mut stmt = self.conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(bind_values), row_to_clip)?;
         let mut out = Vec::new();
         for row in rows {

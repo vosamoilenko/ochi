@@ -160,7 +160,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func installTranscription() {
-        let session = TranscribeSession { ParakeetTranscriptionProvider() }
+        let session = TranscribeSession {
+            if ProcessInfo.processInfo.environment["OCHI_SPEECH_ENGINE"]?.lowercased() == "apple",
+               #available(macOS 26.0, *)
+            {
+                return AppleSpeechTranscriptionProvider()
+            }
+            return ParakeetTranscriptionProvider()
+        }
         session.inputDeviceUID = preferences.transcribeInputDeviceUID
         session.onTranscript = { [weak model] text, target in
             model?.insertTranscript(text, into: target)

@@ -125,9 +125,17 @@ sign_bundle() {
     codesign --force --sign - --identifier "${BUNDLE_ID}" "${target}" || true
     return
   fi
-  if codesign --force --sign "${SIGN_IDENTITY}" --identifier "${BUNDLE_ID}.cli" "${helper}" \
-    && codesign --force --sign "${SIGN_IDENTITY}" --identifier "${BUNDLE_ID}" "${target}"; then
-    echo "    signed with ${SIGN_IDENTITY} — permissions persist across updates"
+  local runtime_flags=()
+  if [[ "${SIGN_IDENTITY}" == *"Developer ID"* ]] || security find-identity -v -p codesigning 2>/dev/null | grep -F "${SIGN_IDENTITY}" | grep -q "Developer ID Application"; then
+    runtime_flags=(--options runtime --timestamp)
+  fi
+  local app_entitlements=()
+  if [ -f "Resources/Ochi.entitlements" ] && [ "${#runtime_flags[@]}" -gt 0 ]; then
+    app_entitlements=(--entitlements "Resources/Ochi.entitlements")
+  fi
+  if codesign --force ${runtime_flags[@]+"${runtime_flags[@]}"} --sign "${SIGN_IDENTITY}" --identifier "${BUNDLE_ID}.cli" "${helper}" \
+    && codesign --force ${runtime_flags[@]+"${runtime_flags[@]}"} ${app_entitlements[@]+"${app_entitlements[@]}"} --sign "${SIGN_IDENTITY}" --identifier "${BUNDLE_ID}" "${target}"; then
+    echo "    signed with ${SIGN_IDENTITY} (${runtime_flags[*]:-development}) — permissions persist across updates"
   else
     if [ "${REQUIRE_IDENTITY}" -eq 1 ]; then
       echo "!!  Signing with ${SIGN_IDENTITY} failed." >&2

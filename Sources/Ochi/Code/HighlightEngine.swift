@@ -21,10 +21,14 @@ actor HighlightEngine {
 
     func detect(_ source: String) -> CodeDetection? {
         PerfProbe.shared.measure("highlight.detect") {
+            let head = Self.split(source).head
+            if let fast = FastSyntaxHighlighter.detect(head) {
+                return fast
+            }
             guard let hljs = engine() else { return nil }
             guard let result = hljs.invokeMethod(
                 "highlightAuto",
-                withArguments: [Self.split(source).head, Self.detectableLanguages]
+                withArguments: [head, Self.detectableLanguages]
             ) else { return nil }
             guard let language = result.objectForKeyedSubscript("language")?.toString(),
                   !language.isEmpty, language != "undefined"
@@ -37,8 +41,13 @@ actor HighlightEngine {
     func spans(_ source: String, language: String?) -> [CodeSpan] {
         PerfProbe.shared.measure("highlight.spans") {
             let plain = [CodeSpan(text: source, scope: .plain)]
-            guard let hljs = engine() else { return plain }
             let (head, tail) = Self.split(source)
+            let resolvedLang = (language?.isEmpty == false ? language : nil)
+                ?? FastSyntaxHighlighter.detect(head)?.language
+            if let lang = resolvedLang, let fast = FastSyntaxHighlighter.spans(head, language: lang) {
+                return tail.isEmpty ? fast : fast + [CodeSpan(text: tail, scope: .plain)]
+            }
+            guard let hljs = engine() else { return plain }
             let highlighted = spans(head, language: language, hljs: hljs)
                 ?? [CodeSpan(text: head, scope: .plain)]
             return tail.isEmpty ? highlighted : highlighted + [CodeSpan(text: tail, scope: .plain)]

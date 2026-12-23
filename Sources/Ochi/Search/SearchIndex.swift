@@ -1,13 +1,16 @@
 import Accelerate
+import Darwin
 import Foundation
 
 /// One vector per clip, kept beside the history. Stored in a contiguous row-major matrix so
-/// similarity search executes as a single Accelerate `vDSP_mmul` over all clips. New vectors are
-/// appended in batches; removing any rewrites the file so nothing derived from a deleted or vaulted
-/// clip stays on disk.
+/// similarity search executes as a single Accelerate BLAS `cblas_sgemv` over all clips plus an
+/// O(N) top-K selection. New vectors are appended in batches; small deletions swap-remove in place
+/// and truncate the file so nothing derived from a deleted or vaulted clip stays on disk without
+/// rewriting the entire matrix.
 actor SearchIndex {
     static let fileName = "search-vectors.bin"
     private static let appendBatchSize = 32
+    static let defaultSearchLimit = 64
 
     struct Item: Sendable {
         let id: UUID
@@ -68,10 +71,23 @@ actor SearchIndex {
             }
         }
 
-        let hasDead = ids.contains { !live.contains($0) || stale.contains($0) }
-        if hasDead {
-            compact(keeping: { live.contains($0) && !stale.contains($0) })
-            try rewrite()
+        var deadRows: [Int] = []
+        for row in 0..<ids.count {
+            let id = ids[row]
+            if !live.contains(id) || stale.contains(id) {
+                deadRows.append(row)
+            }
+        }
+
+        if !deadRows.isEmpty {
+            // Fast path: when removing up to 25% of rows, swap-remove with the live tail and
+            // patch only the moved slots + ftruncate instead of rewriting the whole vector file.
+            if deadRows.count <= max(32, ids.count / 4), try swapRemoveOnDisk(deadRows: deadRows) {
+                // In-place compaction + truncate succeeded.
+            } else {
+                compact(keeping: { live.contains($0) && !stale.contains($0) })
+                try rewrite()
+            }
         }
 
         var pending = Data()
@@ -107,16 +123,16 @@ actor SearchIndex {
         }
     }
 
-    /// Scores every indexed clip against `query` in one matrix-vector multiply.
-    func search(_ query: String) async throws -> [Hit] {
+    /// Scores indexed clips against `query` in one BLAS matrix-vector multiply + O(N) top-K selection.
+    func search(_ query: String, limit: Int = SearchIndex.defaultSearchLimit) async throws -> [Hit] {
         guard !ids.isEmpty else { return [] }
         let wanted = try await embed(query)
         guard wanted.count == dimension else { return [] }
-        return score(against: wanted)
+        return score(against: wanted, limit: limit)
     }
 
     /// Pure vector scoring path (also usable by benchmarks and callers with a precomputed query vector).
-    func score(against wanted: [Float]) -> [Hit] {
+    func score(against wanted: [Float], limit: Int = SearchIndex.defaultSearchLimit) -> [Hit] {
         let n = ids.count
         guard n > 0, wanted.count == dimension else { return [] }
         var scores = [Float](repeating: 0, count: n)
@@ -127,21 +143,81 @@ actor SearchIndex {
                           let vBase = vec.baseAddress,
                           let oBase = out.baseAddress
                     else { return }
-                    vDSP_mmul(
-                        mBase, 1,
-                        vBase, 1,
-                        oBase, 1,
-                        vDSP_Length(n),
+                    cblas_sgemv(
+                        CblasRowMajor,
+                        CblasNoTrans,
+                        Int32(n),
+                        Int32(dimension),
+                        1.0,
+                        mBase,
+                        Int32(dimension),
+                        vBase,
                         1,
-                        vDSP_Length(dimension)
+                        0.0,
+                        oBase,
+                        1
                     )
                 }
             }
         }
+
+        let k = min(max(limit, 1), n)
+        if k >= n {
+            var hits: [Hit] = []
+            hits.reserveCapacity(n)
+            for i in 0..<n {
+                hits.append(Hit(id: ids[i], score: scores[i]))
+            }
+            hits.sort { $0.score > $1.score }
+            return hits
+        }
+
+        // O(N + K log K) min-heap selection with a fast running threshold: skips >99% of rows without touching the heap.
+        var heapScores = [Float](repeating: -.infinity, count: k)
+        var heapRows = [Int](repeating: 0, count: k)
+        var heapSize = 0
+        var minScore: Float = -.infinity
+
+        scores.withUnsafeBufferPointer { sBuf in
+            for i in 0..<n {
+                let s = sBuf[i]
+                if heapSize < k {
+                    var idx = heapSize
+                    heapSize += 1
+                    while idx > 0 {
+                        let parent = (idx - 1) >> 1
+                        if heapScores[parent] <= s { break }
+                        heapScores[idx] = heapScores[parent]
+                        heapRows[idx] = heapRows[parent]
+                        idx = parent
+                    }
+                    heapScores[idx] = s
+                    heapRows[idx] = i
+                    if heapSize == k { minScore = heapScores[0] }
+                } else if s > minScore {
+                    // Replace root and sift down.
+                    var idx = 0
+                    while true {
+                        let left = (idx << 1) + 1
+                        if left >= k { break }
+                        let right = left + 1
+                        let smallest = (right < k && heapScores[right] < heapScores[left]) ? right : left
+                        if s <= heapScores[smallest] { break }
+                        heapScores[idx] = heapScores[smallest]
+                        heapRows[idx] = heapRows[smallest]
+                        idx = smallest
+                    }
+                    heapScores[idx] = s
+                    heapRows[idx] = i
+                    minScore = heapScores[0]
+                }
+            }
+        }
+
         var hits: [Hit] = []
-        hits.reserveCapacity(n)
-        for i in 0..<n {
-            hits.append(Hit(id: ids[i], score: scores[i]))
+        hits.reserveCapacity(heapSize)
+        for i in 0..<heapSize {
+            hits.append(Hit(id: ids[heapRows[i]], score: heapScores[i]))
         }
         hits.sort { $0.score > $1.score }
         return hits
@@ -171,6 +247,74 @@ actor SearchIndex {
         stamps.append(stamp)
         matrix.append(contentsOf: vector)
         rowByID[id] = row
+    }
+
+    /// Removes `deadRows` (sorted ascending) by swapping with the live tail in memory and
+    /// overwriting only the moved slots on disk, then truncating the tail. Returns `false` if the
+    /// on-disk file is missing or unexpectedly sized so the caller falls back to a full rewrite.
+    private func swapRemoveOnDisk(deadRows: [Int]) throws -> Bool {
+        let recordSize = 24 + dimension * 2
+        let expectedBytes = ids.count * recordSize
+        let fd = Darwin.open(file.path, O_RDWR)
+        guard fd >= 0 else { return false }
+        defer { Darwin.close(fd) }
+
+        var st = stat()
+        guard fstat(fd, &st) == 0, Int(st.st_size) == expectedBytes else { return false }
+
+        var patchedSlots: [Int] = []
+        patchedSlots.reserveCapacity(deadRows.count)
+
+        // Process dead rows from highest index to lowest so tail swaps never invalidate earlier indices.
+        for row in deadRows.reversed() {
+            let lastRow = ids.count - 1
+            let deadID = ids[row]
+            rowByID.removeValue(forKey: deadID)
+            if row != lastRow {
+                let movedID = ids[lastRow]
+                let movedStamp = stamps[lastRow]
+                ids[row] = movedID
+                stamps[row] = movedStamp
+                rowByID[movedID] = row
+                let dstBase = row * dimension
+                let srcBase = lastRow * dimension
+                matrix.withUnsafeMutableBufferPointer { buf in
+                    guard let base = buf.baseAddress else { return }
+                    base.advanced(by: dstBase).update(from: base.advanced(by: srcBase), count: dimension)
+                }
+                patchedSlots.append(row)
+            }
+            ids.removeLast()
+            stamps.removeLast()
+            matrix.removeLast(dimension)
+        }
+
+        if ids.isEmpty {
+            guard ftruncate(fd, 0) == 0 else { return false }
+            return true
+        }
+
+        var recordBuf = Data()
+        recordBuf.reserveCapacity(recordSize)
+        let remaining = ids.count
+        for slot in patchedSlots where slot < remaining {
+            recordBuf.removeAll(keepingCapacity: true)
+            let base = slot * dimension
+            Self.appendRecord(
+                id: ids[slot],
+                stamp: stamps[slot],
+                vector: matrix[base..<(base + dimension)],
+                to: &recordBuf
+            )
+            let offset = off_t(slot * recordSize)
+            let wrote = recordBuf.withUnsafeBytes { raw -> Int in
+                guard let ptr = raw.baseAddress else { return -1 }
+                return pwrite(fd, ptr, raw.count, offset)
+            }
+            guard wrote == recordSize else { return false }
+        }
+        guard ftruncate(fd, off_t(remaining * recordSize)) == 0 else { return false }
+        return true
     }
 
     private func compact(keeping shouldKeep: (UUID) -> Bool) {
@@ -234,12 +378,40 @@ actor SearchIndex {
         vector: C,
         to data: inout Data
     ) where C.Element == Float {
-        withUnsafeBytes(of: id.uuid) { data.append(contentsOf: $0) }
-        withUnsafeBytes(of: stamp) { data.append(contentsOf: $0) }
-        var half = [Float16]()
-        half.reserveCapacity(vector.count)
-        for v in vector { half.append(Float16(v)) }
-        half.withUnsafeBytes { data.append(contentsOf: $0) }
+        let dim = vector.count
+        let oldCount = data.count
+        let recordSize = 24 + dim * 2
+        data.count = oldCount + recordSize
+        data.withUnsafeMutableBytes { raw in
+            guard let base = raw.baseAddress?.advanced(by: oldCount) else { return }
+            withUnsafeBytes(of: id.uuid) { base.copyMemory(from: $0.baseAddress!, byteCount: 16) }
+            withUnsafeBytes(of: stamp) { base.advanced(by: 16).copyMemory(from: $0.baseAddress!, byteCount: 8) }
+            let dstPtr = base.advanced(by: 24)
+            let converted = vector.withContiguousStorageIfAvailable { src -> Bool in
+                guard let srcPtr = src.baseAddress else { return false }
+                var srcBuf = vImage_Buffer(
+                    data: UnsafeMutableRawPointer(mutating: srcPtr),
+                    height: 1,
+                    width: vImagePixelCount(dim),
+                    rowBytes: dim * MemoryLayout<Float>.stride
+                )
+                var dstBuf = vImage_Buffer(
+                    data: dstPtr,
+                    height: 1,
+                    width: vImagePixelCount(dim),
+                    rowBytes: dim * MemoryLayout<UInt16>.stride
+                )
+                return vImageConvert_PlanarFtoPlanar16F(&srcBuf, &dstBuf, 0) == kvImageNoError
+            } ?? false
+            if !converted {
+                var offset = 0
+                for v in vector {
+                    let h = Float16(v)
+                    withUnsafeBytes(of: h) { dstPtr.advanced(by: offset).copyMemory(from: $0.baseAddress!, byteCount: 2) }
+                    offset += 2
+                }
+            }
+        }
     }
 
     private struct Loaded {
@@ -254,7 +426,7 @@ actor SearchIndex {
     /// Reads all complete records; a partial trailing record from an interrupted write is truncated
     /// rather than discarding the entire vector index.
     private static func read(_ file: URL, dimension: Int) -> Loaded {
-        guard let data = try? Data(contentsOf: file), !data.isEmpty else { return Loaded() }
+        guard let data = try? Data(contentsOf: file, options: .mappedIfSafe), !data.isEmpty else { return Loaded() }
         let header = 24
         let size = header + dimension * 2
         let completeRecords = data.count / size
@@ -266,34 +438,47 @@ actor SearchIndex {
 
         loaded.ids.reserveCapacity(completeRecords)
         loaded.stamps.reserveCapacity(completeRecords)
-        loaded.matrix.reserveCapacity(completeRecords * dimension)
+        loaded.matrix = ContiguousArray<Float>(repeating: 0, count: completeRecords * dimension)
         loaded.rowByID.reserveCapacity(completeRecords)
 
         data.withUnsafeBytes { raw in
-            for r in 0..<completeRecords {
-                let start = r * size
-                let id = UUID(uuid: raw.loadUnaligned(fromByteOffset: start, as: uuid_t.self))
-                let stamp = raw.loadUnaligned(fromByteOffset: start + 16, as: UInt64.self)
-                if let existing = loaded.rowByID[id] {
-                    loaded.stamps[existing] = stamp
-                    let base = existing * dimension
-                    for j in 0..<dimension {
-                        loaded.matrix[base + j] = Float(
-                            raw.loadUnaligned(fromByteOffset: start + header + j * 2, as: Float16.self)
-                        )
+            guard let rawBase = raw.baseAddress else { return }
+            loaded.matrix.withUnsafeMutableBufferPointer { matBuf in
+                guard let matBase = matBuf.baseAddress else { return }
+                let halfRowBytes = dimension * MemoryLayout<UInt16>.stride
+                let floatRowBytes = dimension * MemoryLayout<Float>.stride
+                for r in 0..<completeRecords {
+                    let start = r * size
+                    let id = UUID(uuid: raw.loadUnaligned(fromByteOffset: start, as: uuid_t.self))
+                    let stamp = raw.loadUnaligned(fromByteOffset: start + 16, as: UInt64.self)
+                    let targetRow: Int
+                    if let existing = loaded.rowByID[id] {
+                        loaded.stamps[existing] = stamp
+                        targetRow = existing
+                    } else {
+                        targetRow = loaded.ids.count
+                        loaded.ids.append(id)
+                        loaded.stamps.append(stamp)
+                        loaded.rowByID[id] = targetRow
                     }
-                } else {
-                    let row = loaded.ids.count
-                    loaded.ids.append(id)
-                    loaded.stamps.append(stamp)
-                    for j in 0..<dimension {
-                        loaded.matrix.append(Float(
-                            raw.loadUnaligned(fromByteOffset: start + header + j * 2, as: Float16.self)
-                        ))
-                    }
-                    loaded.rowByID[id] = row
+                    var srcBuf = vImage_Buffer(
+                        data: UnsafeMutableRawPointer(mutating: rawBase.advanced(by: start + header)),
+                        height: 1,
+                        width: vImagePixelCount(dimension),
+                        rowBytes: halfRowBytes
+                    )
+                    var dstBuf = vImage_Buffer(
+                        data: matBase.advanced(by: targetRow * dimension),
+                        height: 1,
+                        width: vImagePixelCount(dimension),
+                        rowBytes: floatRowBytes
+                    )
+                    vImageConvert_Planar16FtoPlanarF(&srcBuf, &dstBuf, 0)
                 }
             }
+        }
+        if loaded.ids.count < completeRecords {
+            loaded.matrix.removeLast((completeRecords - loaded.ids.count) * dimension)
         }
         return loaded
     }

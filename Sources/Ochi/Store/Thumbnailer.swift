@@ -26,13 +26,31 @@ enum Thumbnailer {
     }
 
     private static func scaledImage(from data: Data, maxPixel: Int) -> CGImage? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-        let options: [CFString: Any] = [
+        let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions as CFDictionary) else {
+            return nil
+        }
+        var options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             // Without this an image with EXIF orientation comes back rotated.
             kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: false,
             kCGImageSourceThumbnailMaxPixelSize: maxPixel
         ]
+        // Hardware JPEG/HEIC subsampling avoids decoding full 4K DCT blocks when targeting small thumbnails.
+        if let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+           let w = props[kCGImagePropertyPixelWidth] as? Int,
+           let h = props[kCGImagePropertyPixelHeight] as? Int
+        {
+            let ratio = max(w, h) / max(1, maxPixel)
+            if ratio >= 8 {
+                options[kCGImageSourceSubsampleFactor] = 8
+            } else if ratio >= 4 {
+                options[kCGImageSourceSubsampleFactor] = 4
+            } else if ratio >= 2 {
+                options[kCGImageSourceSubsampleFactor] = 2
+            }
+        }
         return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
 
