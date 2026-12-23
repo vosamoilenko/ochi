@@ -10,7 +10,9 @@ actor SpeechModels {
         var fraction: Double
     }
 
-    static let idleLimit: Duration = .seconds(300)
+    /// Keep Parakeet warm across an entire working session (60 min).
+    /// macOS memory pressure still evicts immediately via `handleMemoryPressure`.
+    static let idleLimit: Duration = .seconds(3600)
     private let idleLimit: Duration
 
     private(set) var progress: Progress?
@@ -25,15 +27,16 @@ actor SpeechModels {
     private var leases = 0
 
     private var asr: AsrModels?
+    private var cachedManager: AsrManager?
+    private var cachedDecoderLayers = 2
     private var asrLoad: Task<AsrModels, any Error>?
-
-    private var preview: StreamingNemotronAsrManager?
-    private var previewInUse = false
-    private var previewLoad: Task<Void, Never>?
-
     private var lastUse = ContinuousClock.now
     private var idleEviction: Task<Void, Never>?
     private let memoryPressure: any DispatchSourceMemoryPressure
+
+    /// Test seam: exercises eviction, leases, and retry without loading CoreML weights.
+    private var testResident = false
+    private var testLoad: Task<Void, any Error>?
 
     init(idleLimit: Duration = SpeechModels.idleLimit) {
         self.idleLimit = idleLimit
@@ -57,12 +60,23 @@ actor SpeechModels {
         touch()
         if let asr { return asr }
         if let asrLoad { return try await asrLoad.value }
-        // The weights are read into memory on every launch and after each idle eviction. Only a missing
+        // The weights are read into memory on first dictation and after idle eviction. Only a missing
         // folder is a download, and only a download is reported: a load from disk shows as transcribing.
-        let isCached = AsrModels.modelsExist(at: AsrModels.defaultCacheDirectory(for: .v3))
+        let cacheDir = AsrModels.defaultCacheDirectory(for: .v3)
+        let isCached = AsrModels.modelsExist(at: cacheDir)
         let download = isCached ? nil : beginLoad("speech model")
         let task = Task<AsrModels, any Error> {
-            try await AsrModels.downloadAndLoad(version: .v3) { download?.progress($0.fractionCompleted) }
+            if isCached {
+                // Fast local load skips ModelHub/HuggingFace layout re-scans and encoder ladder probing.
+                let local = Task.detached(priority: .userInitiated) {
+                    try AsrModels.loadLocal(from: cacheDir, version: .v3)
+                }
+                if let models = try? await local.value {
+                    return models
+                }
+                try Task.checkCancellation()
+            }
+            return try await AsrModels.downloadAndLoad(version: .v3) { download?.progress($0.fractionCompleted) }
         }
         asrLoad = task
         defer {
@@ -74,69 +88,46 @@ actor SpeechModels {
         // weights, while a critical-pressure `unload()` cancels `task` so its result is not re-cached.
         if !task.isCancelled {
             asr = models
+            let manager = AsrManager(config: ParakeetTranscriptionProvider.asrConfig, models: models)
+            cachedManager = manager
+            cachedDecoderLayers = await manager.decoderLayerCount
             // Re-arm eviction in case `unload()` cleared `idleEviction` while `asrLoad` was in flight.
             touch()
         }
         return models
     }
 
-    // MARK: English preview
-
-    func prewarm() async {
-        // Warm Parakeet first so a dictation right after launch does not share cold ANE compilation with the preview decoder.
-        if AsrModels.modelsExist(at: AsrModels.defaultCacheDirectory(for: .v3)) {
-            _ = try? await asrModels()
-        }
-        await prepareCachedPreview()?.value
-    }
-
-    /// Only wait for a local load we started ourselves. An existing task may be a download.
-    func prepareCachedPreview() -> Task<Void, Never>? {
-        guard preview == nil, previewLoad == nil else { return nil }
-        let directory = MLModelConfigurationUtils.defaultModelsDirectory(for: .nemotronStreaming560)
-        guard FileManager.default.fileExists(atPath: directory.path) else { return nil }
-        return preparePreview { try await $0.loadModels(from: directory) }
-    }
-
-    /// The decoder holds audio and tokens across chunks. Only one recording can use it until reset.
-    func takePreview() -> StreamingNemotronAsrManager? {
-        guard let preview, !previewInUse else { return nil }
-        previewInUse = true
-        return preview
-    }
-
-    func returnPreview(_ manager: StreamingNemotronAsrManager) async {
-        await manager.setPartialCallback { _ in }
-        await manager.reset()
-        if manager === preview { previewInUse = false }
-    }
-
-    /// A download never holds up a recording. Parakeet covers this session while Nemotron loads.
-    @discardableResult
-    func preparePreview(
-        load: @escaping @Sendable (StreamingNemotronAsrManager) async throws -> Void = { try await $0.loadModels() }
-    ) -> Task<Void, Never>? {
-        #if arch(arm64)
-        guard preview == nil else { return nil }
-        if let previewLoad { return previewLoad }
+    /// Returns the persistent, already-configured `AsrManager` so callers never pay per-utterance
+    /// vocabulary scanning, `AudioConverter` setup, or `MLArrayCache` re-warming.
+    func asrManager() async throws -> (manager: AsrManager, decoderLayers: Int) {
         touch()
-        let task = Task(priority: .utility) {
-            defer { previewLoad = nil }
-            let manager = StreamingNemotronAsrManager(requestedChunkSize: .ms560)
-            do {
-                try await load(manager)
-                guard !Task.isCancelled else { return }
-                preview = manager
-                touch()
-            } catch {
-                // Retry on a subsequent dictation. The final pass only depends on Parakeet.
-            }
+        if let cachedManager {
+            return (cachedManager, cachedDecoderLayers)
         }
-        previewLoad = task
-        return task
-        #else
-        return nil
-        #endif
+        let models = try await asrModels()
+        if let cachedManager {
+            return (cachedManager, cachedDecoderLayers)
+        }
+        let manager = AsrManager(config: ParakeetTranscriptionProvider.asrConfig, models: models)
+        let layers = await manager.decoderLayerCount
+        if asr != nil {
+            cachedManager = manager
+            cachedDecoderLayers = layers
+        }
+        return (manager, layers)
+    }
+
+    /// Warm Parakeet weights and run a one-time silent ANE pass when weights are already cached on disk
+    /// (never triggers a network download) so the first real utterance hits a hot ANE plan (~50 ms).
+    func prewarm() async {
+        guard AsrModels.modelsExist(at: AsrModels.defaultCacheDirectory(for: .v3)) else { return }
+        let wasLoaded = cachedManager != nil
+        guard let (manager, layers) = try? await asrManager() else { return }
+        if !wasLoaded, leases == 0 {
+            var decoder = TdtDecoderState.make(decoderLayers: layers)
+            let silence = [Float](repeating: 0, count: 16_000)
+            _ = try? await manager.transcribe(silence, decoderState: &decoder)
+        }
     }
 
     // MARK: Eviction
@@ -154,23 +145,38 @@ actor SpeechModels {
     func unload() {
         asrLoad?.cancel()
         asr = nil
-        previewLoad?.cancel()
-        preview = nil
-        previewInUse = false
+        cachedManager = nil
+        testLoad?.cancel()
+        testResident = false
         idleEviction?.cancel()
         idleEviction = nil
     }
 
     func handleMemoryPressure(critical: Bool) {
-        previewLoad?.cancel()
-        preview = nil
-        previewInUse = false
         if critical || leases == 0 {
             unload()
         }
     }
 
-    private var isLoaded: Bool { asr != nil || preview != nil }
+    var isLoaded: Bool { asr != nil || testResident }
+
+    /// Lightweight resident loader used by unit tests to verify idle eviction, leases, and retry.
+    func loadForTesting(_ work: @escaping @Sendable () async throws -> Void) async throws {
+        touch()
+        if testResident { return }
+        if let testLoad {
+            try await testLoad.value
+            return
+        }
+        let task = Task<Void, any Error> { try await work() }
+        testLoad = task
+        defer { testLoad = nil }
+        try await task.value
+        if !task.isCancelled {
+            testResident = true
+            touch()
+        }
+    }
 
     private func touch() {
         lastUse = .now
@@ -185,7 +191,7 @@ actor SpeechModels {
     }
 
     private func nextEvictionDelay() -> Duration? {
-        guard isLoaded || asrLoad != nil || previewLoad != nil else {
+        guard isLoaded || asrLoad != nil || testLoad != nil else {
             idleEviction = nil
             return nil
         }

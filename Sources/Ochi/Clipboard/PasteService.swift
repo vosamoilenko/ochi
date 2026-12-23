@@ -51,6 +51,7 @@ final class PasteService {
     private let board: Board
     private let fileDirectory: URL
     private let markOwnWrite: @MainActor (Int) async -> Void
+    private let markOwnWriteSync: (@MainActor (Int) -> Void)?
     private let autoPasteEnabled: @MainActor () -> Bool
     private let annotations: AnnotationRenderService
 
@@ -62,6 +63,7 @@ final class PasteService {
         fileDirectory: URL = ClipFile.directory,
         autoPasteEnabled: @escaping @MainActor () -> Bool = { Preferences.shared.autoPasteEnabled },
         annotations: AnnotationRenderService = .shared,
+        markOwnWriteSync: (@MainActor (Int) -> Void)? = nil,
         markOwnWrite: @escaping @MainActor (Int) async -> Void
     ) {
         self.store = store
@@ -71,7 +73,29 @@ final class PasteService {
         self.fileDirectory = fileDirectory
         self.autoPasteEnabled = autoPasteEnabled
         self.annotations = annotations
+        self.markOwnWriteSync = markOwnWriteSync
         self.markOwnWrite = markOwnWrite
+    }
+
+    /// Zero-hop synchronous transcript paste when auto-paste is enabled, Accessibility trust is granted,
+    /// the target app is already active, and no stray modifier keys are held. Returns `nil` to fall back
+    /// to the async `deliverTranscript(_:to:)` path otherwise.
+    func deliverTranscriptFast(
+        _ text: String,
+        to target: NSRunningApplication?
+    ) -> Outcome? {
+        guard let markOwnWriteSync,
+              autoPasteEnabled(),
+              Permissions.isTrustedForPasting,
+              target?.isActive ?? true,
+              CGEventSource.flagsState(.combinedSessionState).isDisjoint(with: Self.strayModifiers)
+        else { return nil }
+        let general = board.pasteboard
+        general.clearContents()
+        general.setString(text, forType: .string)
+        markOwnWriteSync(general.changeCount)
+        postCommandV()
+        return .pasted
     }
 
     func deliverTranscript(
@@ -171,8 +195,10 @@ final class PasteService {
             return .copiedWithoutTrust
         }
 
-        target?.activate()
-        try? await Task.sleep(for: Self.activationSettle)
+        if let target, !target.isActive {
+            target.activate()
+            try? await Task.sleep(for: Self.activationSettle)
+        }
 
         await waitForStrayModifiers()
         postCommandV()

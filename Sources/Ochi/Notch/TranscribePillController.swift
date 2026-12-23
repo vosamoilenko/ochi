@@ -145,7 +145,7 @@ final class TranscribePillController {
                 panels[entry.displayID]?.orderOutFading()
             }
         }
-        if anyShown, preferences.viz.showsLiveTranscript {
+        if anyShown {
             Task(priority: .utility) { await SpeechModels.shared.prewarm() }
         }
         if reportedVisibility != anyShown {
@@ -243,6 +243,7 @@ final class TranscribePillController {
         case (_, .downloading) where stripOwnsRun: .nothing
         case (_, .failed) where stripOwnsRun: .nothing
         case (.recording, .transcribing): .stepAside
+        case (.recording, .idle): stripOwnsRun ? .nothing : .stepAside
         case (.transcribing, .idle): steppedAside ? .nothing : .flash
         case (_, .idle): .nothing
         case (_, .transcribing): steppedAside ? .nothing : .show

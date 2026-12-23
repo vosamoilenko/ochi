@@ -1,4 +1,5 @@
 import AppKit
+import Synchronization
 
 /// macOS has no clipboard-change notification, so `changeCount` is polled, adaptively.
 actor ClipboardService {
@@ -33,7 +34,7 @@ actor ClipboardService {
     private var lastChangeCount: Int
     private var lastCaptureAt: Date?
     private let startedAt = Date()
-    private var ownWriteCounts: Set<Int> = []
+    private nonisolated let ownWriteCounts = Mutex<Set<Int>>([])
     private var codeSettings = CodeSettings()
 
     init(
@@ -77,8 +78,12 @@ actor ClipboardService {
         codeSettings = settings
     }
 
+    nonisolated func markOwnWriteSync(changeCount: Int) {
+        ownWriteCounts.withLock { _ = $0.insert(changeCount) }
+    }
+
     func markOwnWrite(changeCount: Int) {
-        ownWriteCounts.insert(changeCount)
+        markOwnWriteSync(changeCount: changeCount)
     }
 
     // MARK: - Private
@@ -119,7 +124,7 @@ actor ClipboardService {
             return await log(reading.redacted, .skipped("capture paused"))
         }
 
-        guard ownWriteCounts.remove(reading.changeCount) == nil else {
+        guard ownWriteCounts.withLock({ $0.remove(reading.changeCount) }) == nil else {
             return await log(reading, .skipped("own paste-back"))
         }
         guard !ignoredBundleIDs.contains(reading.sourceBundleID) else {

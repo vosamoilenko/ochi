@@ -26,6 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var captureStatus = (recording: false, detail: "")
     private var pendingShrinks: [URL]? = []
     private var sigtermSource: DispatchSourceSignal?
+    private var speechWakeObserver: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -134,6 +135,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        if let speechWakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(speechWakeObserver)
+            self.speechWakeObserver = nil
+        }
         sigtermSource?.cancel()
         sigtermSource = nil
         preferences.flushPending()
@@ -174,6 +179,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         session.onCopy = { [weak model] text in model?.copyTranscript(text) }
         model.transcribe = session
+        scheduleSpeechPrewarm(after: .seconds(2))
+        speechWakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.scheduleSpeechPrewarm(after: .seconds(2)) }
+        }
+    }
+
+    private func scheduleSpeechPrewarm(after delay: Duration) {
+        guard preferences.hasUsedDictation else { return }
+        guard ProcessInfo.processInfo.environment["OCHI_SPEECH_ENGINE"]?.lowercased() != "apple" else { return }
+        Task(priority: .utility) {
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            await SpeechModels.shared.prewarm()
+        }
     }
 
     // MARK: Preferences
@@ -357,9 +380,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         model.annotations.blobs = blobs
         model.annotations.annotations = annotationStore
         model.annotations.thumbnails = model.thumbnails
-        let paste = PasteService(store: store, blobs: blobs) { [weak self] changeCount in
-            await self?.service?.markOwnWrite(changeCount: changeCount)
-        }
+        let paste = PasteService(
+            store: store,
+            blobs: blobs,
+            markOwnWriteSync: { [weak self] changeCount in
+                self?.service?.markOwnWriteSync(changeCount: changeCount)
+            },
+            markOwnWrite: { [weak self] changeCount in
+                await self?.service?.markOwnWrite(changeCount: changeCount)
+            }
+        )
         model.attach(paste: paste)
 
         model.meaning = (try? ClipStore.supportDirectory()).map(MeaningSearch.init(root:))
