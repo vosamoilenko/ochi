@@ -61,6 +61,8 @@ final class AppModel {
 
     private(set) var clips: [Clip] {
         didSet {
+            filterCache.removeAll(keepingCapacity: true)
+            lastLiteralSearch = nil
             refreshVisibleClips()
             meaning?.clipsChanged(clips)
         }
@@ -159,25 +161,55 @@ final class AppModel {
 
     private(set) var visibleClips: [Clip] = []
 
+    private struct FilterBucket {
+        let clips: [Clip]
+        let ids: [UUID]
+        let idSet: Set<UUID>
+    }
+
     @ObservationIgnored private(set) var visibleClipIDs: [UUID] = []
     @ObservationIgnored private(set) var visibleClipIDSet: Set<UUID> = []
+    @ObservationIgnored private var filterCache: [ClipFilter: FilterBucket] = [:]
+    @ObservationIgnored private var lastLiteralSearch: (filter: ClipFilter, query: String, matches: [Clip])?
+
+    private func cachedBucket(for filter: ClipFilter) -> FilterBucket {
+        if let hit = filterCache[filter] { return hit }
+        let matched = filter == .recent ? clips : clips.filter { filter.matches($0) }
+        let ids = matched.map(\.id)
+        let bucket = FilterBucket(clips: matched, ids: ids, idSet: Set(ids))
+        filterCache[filter] = bucket
+        return bucket
+    }
 
     private func refreshVisibleClips() {
         PerfProbe.shared.measure("visibleClips.refresh") {
             // `clips` is maintained sorted descending by `createdAt`, so filtering preserves order with no O(N log N) re-sort.
             let filter = state.filter
             if let needle = Clip.SearchNeedle(state.searchQuery) {
-                let literal = PerfProbe.shared.measure("search.literal") {
-                    clips.filter { filter.matches($0) && $0.matchesSearch(needle) }
+                let literal = PerfProbe.shared.measure("search.literal") { () -> [Clip] in
+                    let source: [Clip]
+                    if let prev = lastLiteralSearch,
+                       prev.filter == filter,
+                       needle.lowered.hasPrefix(prev.query)
+                    {
+                        source = prev.matches
+                    } else {
+                        source = cachedBucket(for: filter).clips
+                    }
+                    let result = source.filter { $0.matchesSearch(needle) }
+                    lastLiteralSearch = (filter, needle.lowered, result)
+                    return result
                 }
                 visibleClips = literal + relatedClips(excluding: literal, filter: filter)
-            } else if filter == .recent {
-                visibleClips = clips
+                visibleClipIDs = visibleClips.map(\.id)
+                visibleClipIDSet = Set(visibleClipIDs)
             } else {
-                visibleClips = clips.filter { filter.matches($0) }
+                lastLiteralSearch = nil
+                let bucket = cachedBucket(for: filter)
+                visibleClips = bucket.clips
+                visibleClipIDs = bucket.ids
+                visibleClipIDSet = bucket.idSet
             }
-            visibleClipIDs = visibleClips.map(\.id)
-            visibleClipIDSet = Set(visibleClipIDs)
             // `clips`, not `visibleClips`: a filtered-out row still exists, and its external edit must survive.
             if let id = externalEditClipID, !clips.contains(where: { $0.id == id }) {
                 endExternalEdit()

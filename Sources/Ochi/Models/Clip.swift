@@ -87,10 +87,12 @@ struct Clip: Identifiable, Equatable {
     final class SearchNeedle: Sendable {
         let lowered: String
         let asciiBytes: [UInt8]?
+        /// Boyer-Moore-Horspool shift table indexed by lowercased ASCII byte (0..<128); non-ASCII bytes shift by `len`.
+        let asciiShift: [Int]
         /// Longest contiguous run of ASCII bytes inside a non-ASCII query that cannot fold from any non-ASCII scalar
-        /// (everything `< 0x80` except `'k'` -> `U+212A` and `'s'` -> `U+017F`). Lets non-ASCII queries reject
-        /// non-matching haystacks (including ones containing unrelated punctuation like `—`) without invoking `NSString`.
+        /// (everything `< 0x80` except `'k'` -> `U+212A` and `'s'` -> `U+017F`).
         let asciiPrefilter: [UInt8]?
+        let prefilterShift: [Int]
 
         init?(_ query: String) {
             let trimmed = query.trimmingCharacters(in: .whitespaces)
@@ -98,20 +100,39 @@ struct Clip: Identifiable, Equatable {
             let lowered = trimmed.lowercased()
             self.lowered = lowered
             if lowered.utf8.allSatisfy({ $0 < 0x80 }) {
-                self.asciiBytes = Array(lowered.utf8)
+                let bytes = Array(lowered.utf8)
+                self.asciiBytes = bytes
+                self.asciiShift = Self.buildShiftTable(bytes)
                 self.asciiPrefilter = nil
+                self.prefilterShift = []
             } else {
                 self.asciiBytes = nil
-                self.asciiPrefilter = Self.longestSafeASCIIRun(in: lowered)
+                self.asciiShift = []
+                let pre = Self.longestSafeASCIIRun(in: lowered)
+                self.asciiPrefilter = pre
+                self.prefilterShift = pre.map(Self.buildShiftTable) ?? []
             }
+        }
+
+        private static func buildShiftTable(_ needle: [UInt8]) -> [Int] {
+            let len = needle.count
+            guard len > 1 else { return [] }
+            var table = [Int](repeating: len, count: 128)
+            for i in 0..<(len - 1) {
+                let b = Int(needle[i])
+                if b < 128 { table[b] = len - 1 - i }
+            }
+            return table
         }
 
         func matches(_ field: String?) -> Bool {
             guard let field, !field.isEmpty else { return false }
             if let needle = asciiBytes {
-                return Self.asciiContains(field, lowerNeedleUTF8: needle)
+                return Self.asciiContains(field, lowerNeedleUTF8: needle, shift: asciiShift)
             }
-            if let prefilter = asciiPrefilter, !Self.asciiContains(field, lowerNeedleUTF8: prefilter) {
+            if let prefilter = asciiPrefilter,
+               !Self.asciiContains(field, lowerNeedleUTF8: prefilter, shift: prefilterShift)
+            {
                 return false
             }
             // A non-ASCII needle cannot match a purely-ASCII haystack; skip pure-ASCII fields with zero allocations.
@@ -144,35 +165,53 @@ struct Clip: Identifiable, Equatable {
             return string.utf8.contains { $0 >= 0x80 }
         }
 
-        /// Zero-allocation case-folding UTF-8 byte scan for ASCII needles.
-        /// UTF-8 guarantees no multi-byte code unit is `< 0x80`. Intentionally byte-level for ASCII queries:
-        /// it matches ASCII base letters inside decomposed Unicode (e.g. `"cafe"` in `"cafe\u{0301}"`) and
-        /// skips rare non-ASCII case folds like Kelvin (`U+212A`). Non-ASCII needles fall back to `lowercased()`.
-        private static func asciiContains(_ haystack: String, lowerNeedleUTF8 needle: [UInt8]) -> Bool {
+        /// Zero-allocation Boyer-Moore-Horspool case-folding UTF-8 byte scan for ASCII needles.
+        private static func asciiContains(
+            _ haystack: String,
+            lowerNeedleUTF8 needle: [UInt8],
+            shift: [Int]
+        ) -> Bool {
             let needleCount = needle.count
             guard needleCount > 0 else { return true }
             let found: Bool? = haystack.utf8.withContiguousStorageIfAvailable { buf in
                 let haystackCount = buf.count
                 guard needleCount <= haystackCount else { return false }
-                let first = needle[0]
-                let limit = haystackCount - needleCount
-                var i = 0
-                while i <= limit {
-                    let b = buf[i]
-                    let folded = (b >= 65 && b <= 90) ? (b &+ 32) : b
-                    if folded == first {
-                        var j = 1
-                        while j < needleCount {
-                            let c = buf[i &+ j]
-                            let fc = (c >= 65 && c <= 90) ? (c &+ 32) : c
-                            if fc != needle[j] { break }
-                            j &+= 1
+                guard let hBase = buf.baseAddress else { return false }
+                return needle.withUnsafeBufferPointer { nBuf in
+                    guard let nBase = nBuf.baseAddress else { return false }
+                    if needleCount == 1 {
+                        let target = nBase[0]
+                        for i in 0..<haystackCount {
+                            let b = hBase[i]
+                            let folded = (b >= 65 && b <= 90) ? (b &+ 32) : b
+                            if folded == target { return true }
                         }
-                        if j == needleCount { return true }
+                        return false
                     }
-                    i &+= 1
+                    return shift.withUnsafeBufferPointer { sBuf in
+                        guard let sBase = sBuf.baseAddress else { return false }
+                        let lastIdx = needleCount &- 1
+                        let lastByte = nBase[lastIdx]
+                        var i = 0
+                        let limit = haystackCount &- needleCount
+                        while i <= limit {
+                            let hb = hBase[i &+ lastIdx]
+                            let foldedLast = (hb >= 65 && hb <= 90) ? (hb &+ 32) : hb
+                            if foldedLast == lastByte {
+                                var j = lastIdx &- 1
+                                while j >= 0 {
+                                    let c = hBase[i &+ j]
+                                    let fc = (c >= 65 && c <= 90) ? (c &+ 32) : c
+                                    if fc != nBase[j] { break }
+                                    j &-= 1
+                                }
+                                if j < 0 { return true }
+                            }
+                            i &+= foldedLast < 128 ? sBase[Int(foldedLast)] : needleCount
+                        }
+                        return false
+                    }
                 }
-                return false
             }
             return found ?? haystack.lowercased().contains(String(decoding: needle, as: UTF8.self))
         }

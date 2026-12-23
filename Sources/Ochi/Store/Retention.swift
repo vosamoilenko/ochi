@@ -8,13 +8,30 @@ enum Retention {
 
     /// The newest image always survives, even when it alone is over the budget.
     static func idsToPrune(_ images: [Row], budget: Int64) -> Set<UUID> {
-        let newestFirst = images
-            .filter { !$0.isFavorite }
-            .sorted { $0.lastCopiedAt > $1.lastCopiedAt }
+        var total: Int64 = 0
+        var nonFavCount = 0
+        var isDescending = true
+        var lastDate = Date.distantFuture
+        for row in images where !row.isFavorite {
+            nonFavCount &+= 1
+            total &+= row.byteSize
+            if row.lastCopiedAt > lastDate { isDescending = false }
+            lastDate = row.lastCopiedAt
+        }
+        guard nonFavCount > 1, total > budget else { return [] }
+
+        var newestFirst: [Row] = []
+        newestFirst.reserveCapacity(nonFavCount)
+        for row in images where !row.isFavorite {
+            newestFirst.append(row)
+        }
+        if !isDescending {
+            newestFirst.sort { $0.lastCopiedAt > $1.lastCopiedAt }
+        }
         var used: Int64 = 0
         var doomed: Set<UUID> = []
         for (index, row) in newestFirst.enumerated() {
-            used += row.byteSize
+            used &+= row.byteSize
             if index > 0, used > budget { doomed.insert(row.id) }
         }
         return doomed
