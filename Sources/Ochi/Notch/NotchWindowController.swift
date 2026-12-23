@@ -102,7 +102,7 @@ final class NotchWindowController {
         gestures.onDraw = { [weak self] in self?.onDrawGesture() }
         gestures.onVideoRecord = { [weak self] in self?.onVideoRecordGesture() }
         observeGestureMute()
-        eyes.start()
+        eyes.start(installPointerMonitors: false)
 
         screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
@@ -269,7 +269,7 @@ final class NotchWindowController {
         self.currentScreen = screen
 
         if let panel {
-            panel.setFrame(geometry.panelFrame, display: true)
+            panel.setFrame(geometry.panelFrame, display: model.state.isExpanded)
             (panel.contentView as? NSHostingView<NotchRootView>)?.rootView = rootView(for: geometry)
             return
         }
@@ -316,10 +316,10 @@ final class NotchWindowController {
         hosting.frame = CGRect(origin: .zero, size: geometry.panelFrame.size)
         panel.contentView = hosting
 
+        self.panel = panel
         if model.state.isExpanded {
             panel.orderFrontRegardless()
         }
-        self.panel = panel
         applyMouseHandling()
     }
 
@@ -631,6 +631,7 @@ final class NotchWindowController {
     private func pointerMoved(to location: CGPoint) {
         PerfProbe.shared.count("pointer.moved")
         if !model.state.isExpanded { PerfProbe.shared.count("pointer.collapsed") }
+        eyes.handlePointerMove(to: location)
 
         if !model.state.isExpanded,
            let screen = PerfProbe.shared.measure("pointer.screenLookup", {

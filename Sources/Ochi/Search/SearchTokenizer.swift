@@ -24,19 +24,47 @@ struct SearchTokenizer: Sendable {
 
     /// Begins with the start token and finishes with the end token, both inside `limit`.
     func tokens(for text: String, limit: Int) -> [Int32] {
-        var out = [Self.start]
+        tokenChunks(for: text, limit: limit, maxChunks: 1)[0]
+    }
+
+    /// Splits long text into up to `maxChunks` windows (head, middle, tail) so content past the first 128 tokens
+    /// stays searchable. Short text produces a single chunk identical to `tokens(for:limit:)`.
+    func tokenChunks(for text: String, limit: Int, maxChunks: Int = 3) -> [[Int32]] {
+        let payloadCap = max(0, limit - 2)
+        guard payloadCap > 0 else { return [[Self.start, Self.end]] }
+        let chunkLimit = max(1, maxChunks)
+        // Tokenize enough words to sample head, middle, and tail without scanning multi-MB pastes.
+        let wordCap = chunkLimit == 1 ? limit : max(limit * chunkLimit * 2, 768)
+        let tokenCap = chunkLimit == 1 ? payloadCap : payloadCap * max(chunkLimit * 4, 8)
+
+        var payload: [Int32] = []
+        payload.reserveCapacity(min(payloadCap, 128))
         file.withUnsafeBytes { raw in
             let table = Table(raw: raw, count: count)
-            // A word is at least one token, so anything past this many words would be cut anyway.
-            let words = text.prefix(limit * 64)
+            let words = text.prefix(wordCap * 16)
                 .precomposedStringWithCompatibilityMapping
-                .split(maxSplits: limit, whereSeparator: \.isWhitespace)
-            for word in words.prefix(limit) {
-                append(Self.wordMark + Array(word.utf8), from: table, to: &out)
-                if out.count >= limit { break }
+                .split(maxSplits: wordCap, whereSeparator: \.isWhitespace)
+            for word in words.prefix(wordCap) {
+                append(Self.wordMark + Array(word.utf8), from: table, to: &payload)
+                if payload.count >= tokenCap { break }
             }
         }
-        return Array(out.prefix(limit - 1)) + [Self.end]
+
+        guard chunkLimit > 1, payload.count > payloadCap else {
+            return [[Self.start] + payload.prefix(payloadCap) + [Self.end]]
+        }
+
+        let total = payload.count
+        var ranges: [Range<Int>] = [0..<payloadCap]
+        if chunkLimit >= 3, total > payloadCap * 2 {
+            let midStart = (total - payloadCap) / 2
+            ranges.append(midStart..<(midStart + payloadCap))
+        }
+        let tailStart = max(0, total - payloadCap)
+        if tailStart > 0 {
+            ranges.append(tailStart..<total)
+        }
+        return ranges.map { [Self.start] + payload[$0] + [Self.end] }
     }
 
     /// The best-scoring way to cut one word into known pieces.

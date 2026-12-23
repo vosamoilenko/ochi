@@ -1149,7 +1149,7 @@ final class AppModel {
         await undoWork?.value
         endExternalEdit()
         endAnnotationSession()
-        clips = []
+        clips = clips.filter(\.isVaulted)
         variantOverrides = [:]
         // Through the canceller: the expiry task holds its own reference and would still fire.
         cancelPendingDelete()
@@ -1157,18 +1157,45 @@ final class AppModel {
         derived.removeAll()
         thumbnails?.removeAll()
         do {
-            try await store?.wipeAll()
+            try await store?.wipeAll(includeVault: false)
         } catch {
             NSLog("AppModel: wipe failed — \(error)")
         }
         _ = await blobs?.collectGarbage(keeping: [])
         _ = await annotationStore?.collectGarbage(keeping: [])
+        await meaning?.eraseIndex()
         realignSelection()
     }
 
     func vaultItemCount() async -> Int? {
         guard let store else { return nil }
         return try? await store.vaultItemCount()
+    }
+
+    /// Loads optional read-only media (local blob path and resized JPEG preview) for multimodal clients such as `ochi mcp`.
+    func clipMediaData(
+        for clip: Clip,
+        includeImage: Bool,
+        maxPixel: Int = 1280
+    ) async -> (filePath: String?, imageData: Data?, imageMimeType: String?) {
+        guard !clip.isVaulted else { return (nil, nil, nil) }
+        guard let name = clip.blobFilename, let blobs else {
+            return (clip.filePaths?.first, nil, nil)
+        }
+        let diskURL = await blobs.blobURL(name)
+        let blobExists = FileManager.default.fileExists(atPath: diskURL.path)
+        let filePath = clip.filePaths?.first ?? (blobExists ? diskURL.path : nil)
+        guard includeImage else { return (filePath, nil, nil) }
+
+        let raw: Data? = if clip.kind == .image {
+            await blobs.blobData(name)
+        } else {
+            await blobs.thumbnailData(name)
+        }
+        guard let raw, let jpeg = Thumbnailer.jpeg(from: raw, maxPixel: maxPixel, quality: 0.8) else {
+            return (filePath, nil, nil)
+        }
+        return (filePath, jpeg, "image/jpeg")
     }
 
     // MARK: The vault pane

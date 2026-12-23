@@ -228,10 +228,15 @@ pub fn write_clip_to_clipboard(
     Ok(())
 }
 
-pub fn write_text_and_paste(state: &Arc<AppState>, text: &str, target_hwnd: isize) -> Result<(), String> {
+pub fn write_text_only(state: &Arc<AppState>, text: &str) -> Result<(), String> {
     *state.own_write_until.lock().unwrap() = Some(Instant::now() + Duration::from_millis(650));
     let mut cb = Clipboard::new().map_err(|e| e.to_string())?;
     cb.set_text(text.to_string()).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn write_text_and_paste(state: &Arc<AppState>, text: &str, target_hwnd: isize) -> Result<(), String> {
+    write_text_only(state, text)?;
     let auto_paste = state.settings.lock().unwrap().auto_paste;
     if auto_paste {
         win32_window::restore_foreground_window(target_hwnd);

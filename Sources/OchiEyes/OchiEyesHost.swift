@@ -90,6 +90,7 @@ public final class OchiEyesHost {
     private var surface = SurfaceState()
     private var moveMonitors: [Any] = []
     private var screenObserver: NSObjectProtocol?
+    private var powerObservers: [NSObjectProtocol] = []
     private var pointerScreen: NSScreen?
     private var screenGeometries: [CGDirectDisplayID: NotchGeometry] = [:]
     private var isRunning = false
@@ -116,22 +117,25 @@ public final class OchiEyesHost {
         }
     }
 
-    public func start() {
+    public func start(installPointerMonitors: Bool = true) {
         guard !isRunning else { return }
         isRunning = true
+        eyes.setSystemSuspended(false)
         rebuildForAllScreens()
 
-        let handler: @Sendable (NSEvent) -> Void = { [weak self] _ in
-            MainActor.assumeIsolated { self?.pointerMoved(to: NSEvent.mouseLocation) }
+        if installPointerMonitors {
+            let handler: @Sendable (NSEvent) -> Void = { [weak self] _ in
+                MainActor.assumeIsolated { self?.handlePointerMove(to: NSEvent.mouseLocation) }
+            }
+            let kinds: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged]
+            moveMonitors = [
+                NSEvent.addGlobalMonitorForEvents(matching: kinds, handler: handler),
+                NSEvent.addLocalMonitorForEvents(matching: kinds) { event in
+                    handler(event)
+                    return event
+                },
+            ].compactMap { $0 }
         }
-        let kinds: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged]
-        moveMonitors = [
-            NSEvent.addGlobalMonitorForEvents(matching: kinds, handler: handler),
-            NSEvent.addLocalMonitorForEvents(matching: kinds) { event in
-                handler(event)
-                return event
-            },
-        ].compactMap { $0 }
 
         screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
@@ -139,6 +143,32 @@ public final class OchiEyesHost {
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.rebuildForAllScreens() }
+        }
+
+        let ws = NSWorkspace.shared.notificationCenter
+        let suspendNames: [Notification.Name] = [
+            NSWorkspace.screensDidSleepNotification,
+            NSWorkspace.willSleepNotification,
+            NSWorkspace.sessionDidResignActiveNotification,
+        ]
+        let resumeNames: [Notification.Name] = [
+            NSWorkspace.screensDidWakeNotification,
+            NSWorkspace.didWakeNotification,
+            NSWorkspace.sessionDidBecomeActiveNotification,
+        ]
+        for name in suspendNames {
+            powerObservers.append(
+                ws.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.eyes.setSystemSuspended(true) }
+                }
+            )
+        }
+        for name in resumeNames {
+            powerObservers.append(
+                ws.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.eyes.setSystemSuspended(false) }
+                }
+            )
         }
     }
 
@@ -148,9 +178,19 @@ public final class OchiEyesHost {
         moveMonitors = []
         if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
         screenObserver = nil
+        let ws = NSWorkspace.shared.notificationCenter
+        powerObservers.forEach(ws.removeObserver)
+        powerObservers = []
         pointerScreen = nil
         screenGeometries = [:]
         eyes.reframe(for: [])
+    }
+
+    /// Forwards pointer coordinates from an external shared monitor (e.g. `HoverMonitor`) so the
+    /// process only registers one global + one local mouse-move monitor instead of duplicating them.
+    public func handlePointerMove(to location: CGPoint) {
+        guard isRunning else { return }
+        pointerMoved(to: location)
     }
 
     public func updateSurface(_ next: SurfaceState) {
@@ -171,7 +211,6 @@ public final class OchiEyesHost {
         }
         pointerChannel.pointerMoved(to: location)
     }
-
     private func screenContaining(_ location: CGPoint) -> NSScreen? {
         if let pointerScreen, pointerScreen.frame.contains(location) { return pointerScreen }
         return NSScreen.screens.first { $0.frame.contains(location) }

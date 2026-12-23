@@ -5,32 +5,98 @@ import OchiWire
 enum NClipCommands {
     static let maxLimit = 500
 
+    static func answerAsync(
+        _ request: WireRequest,
+        model: AppModel,
+        hits: [SearchIndex.Hit] = [],
+        preferences: Preferences = .shared,
+        allowMutations: Bool = true
+    ) async -> WireResponse {
+        if !allowMutations, !request.isReadOnly {
+            return .refused("read-only mode is active — enable CLI write commands in Settings to modify history")
+        }
+        if case .fetchMedia(let id, let includeImage) = request {
+            guard let clip = model.clips.first(where: { $0.id.uuidString == id }) else {
+                return .error(WireError(code: .noSuchClip, message: "no clip with that id"))
+            }
+            guard !clip.isVaulted else {
+                return .error(
+                    WireError(code: .secretWithheld, message: "that clip is in the vault — the CLI will not print it")
+                )
+            }
+            let text = payload(of: clip, model: model)
+            let media = await model.clipMediaData(for: clip, includeImage: includeImage)
+            guard text != nil || media.filePath != nil || media.imageData != nil else {
+                return .refused("that clip has nothing a client can read")
+            }
+            return .media(
+                WireClipMedia(
+                    id: clip.id.uuidString,
+                    kind: clip.kind.rawValue,
+                    createdAt: clip.createdAt,
+                    sourceBundleID: clip.sourceBundleID,
+                    text: text,
+                    filePath: media.filePath,
+                    imageData: media.imageData,
+                    imageMimeType: media.imageMimeType
+                )
+            )
+        }
+        return answer(request, model: model, hits: hits, preferences: preferences, allowMutations: allowMutations)
+    }
+
     static func answer(
         _ request: WireRequest,
         model: AppModel,
         hits: [SearchIndex.Hit] = [],
-        preferences: Preferences = .shared
+        preferences: Preferences = .shared,
+        allowMutations: Bool = true
     ) -> WireResponse {
+        if !allowMutations, !request.isReadOnly {
+            return .refused("read-only mode is active — enable CLI write commands in Settings to modify history")
+        }
         switch request {
         case .ping:
             return .ok
 
-        case .list(let limit):
-            return .clips(wireClips(model.clips, limit: limit))
+        case .list(let limit, let filter):
+            return .clips(wireClips(model.clips, limit: limit, filter: filter))
 
-        case .search(let query, let limit):
+        case .search(let query, let limit, let filter):
+            let clamped = max(0, min(limit, maxLimit))
+            guard clamped > 0 else { return .clips([]) }
+            let offset = max(0, filter?.offset ?? 0)
+            let needed = offset + clamped
+
             let needle = Clip.SearchNeedle(query)
-            let literal = wireClips(model.clips, limit: limit) { clip in
-                needle.map(clip.matchesSearch) ?? true
+            let ordered = model.clips.sorted { $0.createdAt > $1.createdAt }
+            var literal: [WireClip] = []
+            var literalIDs = Set<UUID>()
+            for (idx, clip) in ordered.enumerated() {
+                guard matchesFilter(clip, filter) else { continue }
+                guard needle.map(clip.matchesSearch) ?? true else { continue }
+                literal.append(wireClip(clip, index: idx + 1))
+                literalIDs.insert(clip.id)
+                if literal.count >= needed { break }
             }
-            guard needle != nil, literal.count < limit else { return .clips(literal) }
-            let ids = MeaningSearch.related(hits, excluding: Set(literal.compactMap { UUID(uuidString: $0.id) }))
-            let related = wireClips(model.clips, limit: maxLimit) { ids.contains($0.id) }
-                .sorted { a, b in
-                    let rank = { (clip: WireClip) in ids.firstIndex { $0.uuidString == clip.id } ?? ids.count }
-                    return rank(a) < rank(b)
-                }
-            return .clips(Array((literal + related).prefix(limit)))
+
+            guard needle != nil, literal.count < needed else {
+                return .clips(Array(literal.dropFirst(offset).prefix(clamped)))
+            }
+
+            // Filter semantic candidates by `filter` before computing the adaptive threshold so
+            // kind/age/app filters never let unrelated clips consume the semantic hit budget.
+            let eligibleByID: [UUID: (clip: Clip, index: Int)] = ordered.enumerated().reduce(into: [:]) { map, pair in
+                guard matchesFilter(pair.element, filter) else { return }
+                map[pair.element.id] = (pair.element, pair.offset + 1)
+            }
+            let filteredHits = hits.filter { eligibleByID[$0.id] != nil }
+            let relatedIDs = MeaningSearch.related(filteredHits, excluding: literalIDs)
+            let related = relatedIDs.compactMap { id -> WireClip? in
+                guard let pair = eligibleByID[id] else { return nil }
+                return wireClip(pair.clip, index: pair.index)
+            }
+            return .clips(Array((literal + related).dropFirst(offset).prefix(clamped)))
 
         case .get(let index, let reveal):
             _ = reveal
@@ -43,6 +109,31 @@ enum NClipCommands {
                 return .error(WireError(code: .noSuchClip, message: "no clip with that id"))
             }
             return print(clip, named: "that clip", model: model)
+
+        case .fetchMedia(let id, _):
+            guard let clip = model.clips.first(where: { $0.id.uuidString == id }) else {
+                return .error(WireError(code: .noSuchClip, message: "no clip with that id"))
+            }
+            guard !clip.isVaulted else {
+                return .error(
+                    WireError(code: .secretWithheld, message: "that clip is in the vault — the CLI will not print it")
+                )
+            }
+            let text = payload(of: clip, model: model)
+            let filePath = clip.filePaths?.first
+            guard text != nil || filePath != nil else {
+                return .refused("that clip has nothing a client can read")
+            }
+            return .media(
+                WireClipMedia(
+                    id: clip.id.uuidString,
+                    kind: clip.kind.rawValue,
+                    createdAt: clip.createdAt,
+                    sourceBundleID: clip.sourceBundleID,
+                    text: text,
+                    filePath: filePath
+                )
+            )
 
         case .push(let text):
             let trimmed = text
@@ -85,18 +176,36 @@ enum NClipCommands {
         }
     }
 
+    static func matchesFilter(_ clip: Clip, _ filter: WireClipFilter?) -> Bool {
+        guard let filter else { return true }
+        if filter.excludeVaulted, clip.isVaulted { return false }
+        if let kind = filter.kind, clip.kind.rawValue != kind { return false }
+        if let since = filter.since, clip.createdAt < since { return false }
+        if let source = filter.sourceBundleID, !source.isEmpty,
+           clip.sourceBundleID.range(of: source, options: [.caseInsensitive, .diacriticInsensitive]) == nil
+        {
+            return false
+        }
+        return true
+    }
+
     /// Reads `model.clips`, not `visibleClips`, which is narrowed by the panel's filter and search.
     /// Numbered before filtering: `get`, `paste` and `rm` take a position in the whole history, not in the matches.
     static func wireClips(
         _ clips: [Clip],
         limit: Int,
+        filter: WireClipFilter? = nil,
         where matches: (Clip) -> Bool = { _ in true }
     ) -> [WireClip] {
-        clips
+        let clamped = max(0, min(limit, maxLimit))
+        guard clamped > 0 else { return [] }
+        let offset = max(0, filter?.offset ?? 0)
+        return clips
             .sorted { $0.createdAt > $1.createdAt }
             .enumerated()
-            .filter { matches($0.element) }
-            .prefix(max(0, min(limit, maxLimit)))
+            .filter { matchesFilter($0.element, filter) && matches($0.element) }
+            .dropFirst(offset)
+            .prefix(clamped)
             .map { wireClip($0.element, index: $0.offset + 1) }
     }
 

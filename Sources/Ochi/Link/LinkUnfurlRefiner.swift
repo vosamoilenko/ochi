@@ -134,26 +134,18 @@ struct LinkFetcher: Sendable {
         request.setValue("text/html,application/xhtml+xml,image/*;q=0.8", forHTTPHeaderField: "Accept")
         request.httpShouldHandleCookies = false
 
+        let collector = BoundedDataCollector(body: body, permits: permits)
+        let task = session.dataTask(with: request)
+        task.delegate = collector
         do {
-            let (bytes, response) = try await session.bytes(
-                for: request, delegate: RedirectGuard(permits: permits)
-            )
-            defer { bytes.task.cancel() }
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-                  body.accepts(contentType: http.value(forHTTPHeaderField: "Content-Type"))
-            else { return nil }
-            if body == .image, http.expectedContentLength > Int64(body.limit) { return nil }
-
-            var data = Data()
-            data.reserveCapacity(min(max(Int(http.expectedContentLength), 0), body.limit))
-            for try await byte in bytes {
-                guard data.count < body.limit else {
-                    if body == .image { return nil }
-                    break
+            return try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    collector.attach(continuation: continuation)
+                    task.resume()
                 }
-                data.append(byte)
+            } onCancel: {
+                task.cancel()
             }
-            return (data, http)
         } catch {
             NSLog("LinkUnfurlRefiner: \(url.host() ?? "request") failed — \(error.localizedDescription)")
             return nil
@@ -161,12 +153,29 @@ struct LinkFetcher: Sendable {
     }
 }
 
-private final class RedirectGuard: NSObject, URLSessionTaskDelegate, Sendable {
-    private let permits: @Sendable (URL) async -> Bool
-    private let hops = OSAllocatedUnfairLock(initialState: 0)
+/// Streams response chunks directly through `URLSessionDataDelegate` instead of awaiting 1 byte at a time,
+/// enforcing redirect SSRF checks, content-type validation, and strict byte caps with immediate cancellation.
+private final class BoundedDataCollector: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private struct State {
+        var hops = 0
+        var response: HTTPURLResponse?
+        var data = Data()
+        var finishedWithCap = false
+        var rejected = false
+        var continuation: CheckedContinuation<(Data, HTTPURLResponse)?, any Error>?
+    }
 
-    init(permits: @escaping @Sendable (URL) async -> Bool) {
+    private let body: LinkFetcher.Body
+    private let permits: @Sendable (URL) async -> Bool
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    init(body: LinkFetcher.Body, permits: @escaping @Sendable (URL) async -> Bool) {
+        self.body = body
         self.permits = permits
+    }
+
+    func attach(continuation: CheckedContinuation<(Data, HTTPURLResponse)?, any Error>) {
+        state.withLock { $0.continuation = continuation }
     }
 
     func urlSession(
@@ -175,14 +184,87 @@ private final class RedirectGuard: NSObject, URLSessionTaskDelegate, Sendable {
         willPerformHTTPRedirection response: HTTPURLResponse,
         newRequest request: URLRequest
     ) async -> URLRequest? {
-        let hop = hops.withLock { count in
-            count += 1
-            return count
+        let hop = state.withLock { s -> Int in
+            s.hops += 1
+            return s.hops
         }
         guard hop <= LinkFetcher.maxRedirects, let url = request.url, await permits(url) else {
+            state.withLock { $0.rejected = true }
             return nil
         }
         return request
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void
+    ) {
+        guard let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode),
+              body.accepts(contentType: http.value(forHTTPHeaderField: "Content-Type")),
+              !(body == .image && http.expectedContentLength > Int64(body.limit))
+        else {
+            state.withLock { $0.rejected = true }
+            completionHandler(.cancel)
+            return
+        }
+        state.withLock { s in
+            s.response = http
+            if http.expectedContentLength > 0 {
+                s.data.reserveCapacity(min(Int(http.expectedContentLength), body.limit))
+            }
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive chunk: Data) {
+        let shouldCancel = state.withLock { s -> Bool in
+            guard !s.rejected, !s.finishedWithCap else { return true }
+            let remaining = body.limit - s.data.count
+            if chunk.count > remaining {
+                if body == .image {
+                    s.rejected = true
+                    s.data.removeAll(keepingCapacity: false)
+                    return true
+                }
+                if remaining > 0 {
+                    s.data.append(chunk.prefix(remaining))
+                }
+                s.finishedWithCap = true
+                return true
+            }
+            s.data.append(chunk)
+            return false
+        }
+        if shouldCancel {
+            dataTask.cancel()
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
+        let outcome = state.withLock { s -> (
+            continuation: CheckedContinuation<(Data, HTTPURLResponse)?, any Error>?,
+            result: (Data, HTTPURLResponse)?,
+            rejected: Bool,
+            finishedWithCap: Bool
+        ) in
+            let cont = s.continuation
+            s.continuation = nil
+            let res: (Data, HTTPURLResponse)? = (!s.rejected && s.response != nil) ? (s.data, s.response!) : nil
+            return (cont, res, s.rejected, s.finishedWithCap)
+        }
+        guard let continuation = outcome.continuation else { return }
+        if outcome.finishedWithCap, let result = outcome.result {
+            continuation.resume(returning: result)
+        } else if outcome.rejected {
+            continuation.resume(returning: nil)
+        } else if let error {
+            continuation.resume(throwing: error)
+        } else {
+            continuation.resume(returning: outcome.result)
+        }
     }
 }
 

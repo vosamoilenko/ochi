@@ -70,6 +70,10 @@ final class Preferences {
 
     var cliEnabled: Bool { didSet { write(oldValue, cliEnabled, Key.cliEnabled) } }
 
+    /// Enables mutating CLI verbs (`push`, `paste`, `rm`, `star`). Off by default so turning on
+    /// Coding agents exposes read-only history search only.
+    var cliWriteEnabled: Bool { didSet { write(oldValue, cliWriteEnabled, Key.cliWriteEnabled) } }
+
     var meaningSearchEnabled: Bool {
         didSet { write(oldValue, meaningSearchEnabled, Key.meaningSearch) }
     }
@@ -323,6 +327,7 @@ final class Preferences {
             Key.launchAtLogin: false,
             Key.debugPanel: false,
             Key.cliEnabled: false,
+            Key.cliWriteEnabled: false,
             Key.meaningSearch: false,
             Key.vaultExpiry: Self.defaultVaultExpiryHours,
             Key.requiresAuthToReveal: false,
@@ -342,6 +347,7 @@ final class Preferences {
         )
         isDebugPanelEnabled = defaults.bool(forKey: Key.debugPanel)
         cliEnabled = defaults.bool(forKey: Key.cliEnabled)
+        cliWriteEnabled = defaults.bool(forKey: Key.cliWriteEnabled)
         meaningSearchEnabled = defaults.bool(forKey: Key.meaningSearch)
         vaultExpiryHours = Self.clampVaultExpiry(defaults.integer(forKey: Key.vaultExpiry))
         requiresAuthToReveal = defaults.bool(forKey: Key.requiresAuthToReveal)
@@ -422,6 +428,7 @@ final class Preferences {
         static let colorFormat = "colorFormat"
         static let debugPanel = "debugPanelEnabled"
         static let cliEnabled = "cliEnabled"
+        static let cliWriteEnabled = "cliWriteEnabled"
         static let meaningSearch = "meaningSearchEnabled"
         static let vaultExpiry = "vaultExpiryHours"
         static let requiresAuthToReveal = RevealState.requiresAuthDefaultsKey

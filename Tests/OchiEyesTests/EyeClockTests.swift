@@ -187,4 +187,26 @@ struct EyeClockTests {
         clock.tick(dt: 0.016)
         #expect(clock.framesDrawn == 2)
     }
+
+    @Test func frameRateRangeCapsProMotionAndDropsInLowPowerMode() {
+        let normal = EyeClock.preferredFrameRateRange(lowPowerMode: false)
+        #expect(normal.maximum == 60)
+        #expect(normal.preferred == 60)
+
+        let lowPower = EyeClock.preferredFrameRateRange(lowPowerMode: true)
+        #expect(lowPower.maximum == 30)
+        #expect(lowPower.preferred == 30)
+    }
+
+    @Test func systemSleepSuspendsVisibilityAndStopsTheClock() {
+        let clock = EyeClock(drive: .manual)
+        let model = EyesModel(clock: clock)
+        let controller = EyesWindowController(model: model)
+        #expect(!controller.isVisible)
+        controller.setSystemSuspended(true)
+        #expect(!controller.isVisible)
+        #expect(!clock.isStarted)
+        controller.setSystemSuspended(false)
+        #expect(!controller.isVisible) // still no screen/geometry attached
+    }
 }

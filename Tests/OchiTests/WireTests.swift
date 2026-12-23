@@ -10,12 +10,23 @@ import Testing
     }
 
     @Test func aRequestRoundTripsThroughJSON() throws {
+        let filter = WireClipFilter(
+            kind: "image",
+            since: Date(timeIntervalSince1970: 1_700_000_000),
+            sourceBundleID: "Xcode",
+            offset: 10,
+            excludeVaulted: true
+        )
         let requests: [WireRequest] = [
             .list(limit: 20),
+            .list(limit: 20, filter: filter),
             .get(index: 3, reveal: true),
+            .fetch(id: "abc"),
+            .fetchMedia(id: "abc", includeImage: true),
             .push(text: "hello"),
             .paste(index: 1),
             .search(query: "swift", limit: 5),
+            .search(query: "swift", limit: 5, filter: filter),
             .remove(index: 2),
             .star(index: 4, on: nil),
             .star(index: 4, on: false),
@@ -25,10 +36,17 @@ import Testing
         for request in requests {
             #expect(try roundTrip(request) == request)
         }
+        #expect(WireRequest.ping.isReadOnly)
+        #expect(WireRequest.list(limit: 1).isReadOnly)
+        #expect(WireRequest.fetchMedia(id: "a", includeImage: true).isReadOnly)
+        #expect(!WireRequest.push(text: "x").isReadOnly)
+        #expect(!WireRequest.paste(index: 1).isReadOnly)
+        #expect(!WireRequest.remove(index: 1).isReadOnly)
+        #expect(!WireRequest.star(index: 1, on: true).isReadOnly)
     }
 
     @Test func removingTheFaceVerbsIsWireTen() {
-        #expect(WireVersion.current == 11)
+        #expect(WireVersion.current == 12)
     }
 
     @Test func aPayloadWithNewlinesStaysOneLine() throws {

@@ -241,21 +241,48 @@ public enum Shrink {
         let filter = "fps=\(preset.fps),scale='min(\(cap),iw)':'min(\(cap),ih)':force_original_aspect_ratio=decrease:force_divisible_by=2"
         let kbps = preset.videoKbps
 
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: ffmpeg)
-        process.arguments = [
+        let commonPrefix = [
             "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
             "-i", src.path,
             // Explicitly map primary video + optional audio, skipping QuickTime timecode/data tracks.
             "-map", "0:v:0", "-map", "0:a?",
             "-vf", filter,
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
-            "-maxrate", "\(kbps)k", "-bufsize", "\(kbps * 2)k",
+        ]
+        let commonSuffix = [
             "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-b:a", "128k",
             "-movflags", "+faststart",
             dst.path,
         ]
+
+        // Prefer Apple Silicon VideoToolbox hardware encoding (~2x lower CPU draw and smaller output
+        // on the Media Engine), falling back seamlessly to libx264 if unavailable or if an input fails.
+        let hwArgs = commonPrefix + [
+            "-c:v", "h264_videotoolbox",
+            "-b:v", "\(kbps)k",
+            "-maxrate", "\(kbps)k",
+            "-bufsize", "\(kbps * 2)k",
+            "-allow_sw", "1",
+        ] + commonSuffix
+
+        let swArgs = commonPrefix + [
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+            "-maxrate", "\(kbps)k", "-bufsize", "\(kbps * 2)k",
+        ] + commonSuffix
+
+        do {
+            try runFFmpeg(ffmpeg, arguments: hwArgs, dst: dst)
+        } catch let hwError {
+            // Only retry with software encoding if the binary itself ran and exited non-zero.
+            guard case ShrinkError.ffmpegFailed = hwError else { throw hwError }
+            try runFFmpeg(ffmpeg, arguments: swArgs, dst: dst)
+        }
+    }
+
+    private static func runFFmpeg(_ ffmpeg: String, arguments: [String], dst: URL) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: ffmpeg)
+        process.arguments = arguments
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
         let stderrPipe = Pipe()

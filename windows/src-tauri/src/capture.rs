@@ -365,7 +365,8 @@ pub fn stop_recording(app: &AppHandle, state: &Arc<AppState>, discard: bool) -> 
             let _ = std::fs::remove_file(&rec.output_path);
         } else if rec.output_path.exists() {
             let path_str = rec.output_path.to_string_lossy().into_owned();
-            let _ = clipboard::write_text_and_paste(state, &path_str, 0);
+            // Copy the saved recording path to the clipboard without firing Ctrl+V into the active window.
+            let _ = clipboard::write_text_only(state, &path_str);
             let still = recording_still(state, &rec.output_path, rec.started_at.elapsed());
             let _ = state.store.lock().unwrap().upsert(NewClip {
                 kind: Some(ClipKind::File),

@@ -107,5 +107,77 @@ import Testing
         #expect(tokenizer.tokens(for: "aЇЖ", limit: 16) == [0, 14, 3, 2])
         #expect(tokenizer.tokens(for: "ab ab ab", limit: 4) == [0, 13, 11, 2])
         #expect(tokenizer.tokens(for: "", limit: 4) == [0, 2])
+
+        // Multi-chunk tokenization splits long text into head, middle, and tail windows.
+        let shortChunks = tokenizer.tokenChunks(for: "ab a", limit: 8, maxChunks: 3)
+        #expect(shortChunks.count == 1)
+        #expect(shortChunks[0] == tokenizer.tokens(for: "ab a", limit: 8))
+
+        let longText = Array(repeating: "ab", count: 12).joined(separator: " ") + " " + Array(repeating: "a", count: 12).joined(separator: " ")
+        let longChunks = tokenizer.tokenChunks(for: longText, limit: 6, maxChunks: 3)
+        #expect(longChunks.count == 3)
+        for chunk in longChunks {
+            #expect(chunk.first == 0)
+            #expect(chunk.last == 2)
+            #expect(chunk.count == 6)
+        }
+        // Tail chunk captures the trailing "a" tokens (id 14) that single-chunk truncation would drop.
+        #expect(longChunks.last?.contains(14) == true)
+    }
+
+    @Test func partialTailSalvagesIntactRecordsAndTruncatesFile() async throws {
+        let url = file()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let (a, b, c) = (UUID(), UUID(), UUID())
+        try await index(url).sync([.init(id: a, text: "apple"), .init(id: b, text: "bread")])
+
+        // Corrupt only the trailing 3 bytes of record `b`, simulating a crash mid-append.
+        let truncated = try Data(contentsOf: url).dropLast(3)
+        try truncated.write(to: url)
+
+        let reopened = index(url)
+        #expect(await reopened.count == 1)
+        // File should be repaired back to an exact 1-record boundary (28 bytes for dim=2).
+        #expect(try Data(contentsOf: url).count == 28)
+
+        try await reopened.sync([.init(id: a, text: "apple"), .init(id: c, text: "apricot")])
+        let final = index(url)
+        #expect(await final.count == 2)
+        let ids = Set(try await final.search("apple").map(\.id))
+        #expect(ids == [a, c])
+    }
+
+    @Test func batchedSyncAndMatrixScoreScaleAccurately() async throws {
+        let url = file()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let dim = 384
+        let count = 200
+        let targetIndex = 137
+        let items = (0..<count).map { SearchIndex.Item(id: UUID(), text: "\($0)") }
+        let idx = SearchIndex(file: url, dimension: dim) { text in
+            let n = Int(text) ?? 0
+            var vec = [Float](repeating: 0, count: dim)
+            vec[n % dim] = 1
+            return vec
+        }
+        try await idx.sync(items)
+        #expect(await idx.count == count)
+
+        let reopened = SearchIndex(file: url, dimension: dim) { _ in [Float](repeating: 0, count: dim) }
+        #expect(await reopened.count == count)
+        var query = [Float](repeating: 0, count: dim)
+        query[targetIndex] = 1
+        let hits = await reopened.score(against: query)
+        #expect(hits.first?.id == items[targetIndex].id)
+        #expect(abs((hits.first?.score ?? 0) - 1.0) < 0.01)
+    }
+
+    @Test func meanNormalizedPoolsToUnitLength() {
+        let pooled = SearchModel.meanNormalized([[1, 0, 0], [0, 1, 0]])
+        let expected = Float(1.0 / sqrt(2.0))
+        #expect(pooled.count == 3)
+        #expect(abs(pooled[0] - expected) < 0.0001)
+        #expect(abs(pooled[1] - expected) < 0.0001)
+        #expect(abs(pooled[2]) < 0.0001)
     }
 }

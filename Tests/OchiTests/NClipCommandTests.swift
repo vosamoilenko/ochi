@@ -227,4 +227,16 @@ import Testing
         #expect(backed.newestClip?.text == "second")
         #expect(backed.visibleClips.map(\.text) == ["second", "first"])
     }
+
+    @Test func readOnlyModeRefusesMutationsAndAllowsReads() {
+        let model = model([clip(0), clip(1)])
+        #expect(NClipCommands.answer(.ping, model: model, allowMutations: false) == .ok)
+        #expect(clips(NClipCommands.answer(.list(limit: 10), model: model, allowMutations: false)).count == 2)
+        #expect(NClipCommands.answer(.get(index: 1, reveal: false), model: model, allowMutations: false) == .text("clip 0"))
+
+        for mutation in [WireRequest.push(text: "x"), .paste(index: 1), .remove(index: 1), .star(index: 1, on: true)] {
+            #expect(error(NClipCommands.answer(mutation, model: model, allowMutations: false))?.code == .refused)
+        }
+        #expect(model.clips.count == 2)
+    }
 }

@@ -55,6 +55,8 @@ final class InputOverlayController {
     private var pruneTask: Task<Void, Never>?
     private var hideTask: Task<Void, Never>?
     private var ripplePanels: [UInt64: InputOverlayPanel] = [:]
+    private var ripplePool: [InputOverlayPanel] = []
+    private static let maxPooledRipplePanels = 6
 
     init() {
         monitor.onEvent = { [weak self] event in
@@ -229,6 +231,26 @@ final class InputOverlayController {
 
     // MARK: Click ripples
 
+    private func acquireRipplePanel(frame: CGRect) -> (InputOverlayPanel, CALayer)? {
+        let panel: InputOverlayPanel
+        if let reused = ripplePool.popLast() {
+            reused.setFrame(frame, display: false)
+            if let layer = reused.contentView?.layer {
+                layer.sublayers = nil
+                reused.contentView?.frame = CGRect(origin: .zero, size: frame.size)
+                return (reused, layer)
+            }
+            panel = reused
+        } else {
+            panel = InputOverlayPanel.make(contentRect: frame)
+        }
+        let container = NSView(frame: CGRect(origin: .zero, size: frame.size))
+        container.wantsLayer = true
+        guard let rootLayer = container.layer else { return nil }
+        panel.contentView = container
+        return (panel, rootLayer)
+    }
+
     private func showRipple(_ ripple: InputClickRipple) {
         let size = Self.rippleCanvasSize
         let frame = CGRect(
@@ -237,12 +259,8 @@ final class InputOverlayController {
             width: size,
             height: size
         )
-        let panel = InputOverlayPanel.make(contentRect: frame)
-        let container = NSView(frame: CGRect(origin: .zero, size: frame.size))
-        container.wantsLayer = true
-        guard let rootLayer = container.layer else { return }
+        guard let (panel, rootLayer) = acquireRipplePanel(frame: frame) else { return }
 
-        panel.contentView = container
         ripplePanels[ripple.id] = panel
         panel.orderFrontRegardless()
 
@@ -257,7 +275,12 @@ final class InputOverlayController {
                     return
                 }
                 finished.orderOut(nil)
-                finished.contentView = nil
+                finished.contentView?.layer?.sublayers = nil
+                if self.ripplePool.count < Self.maxPooledRipplePanels {
+                    self.ripplePool.append(finished)
+                } else {
+                    finished.contentView = nil
+                }
             }
         }
 
@@ -470,6 +493,11 @@ final class InputOverlayController {
             panel.contentView = nil
         }
         ripplePanels.removeAll()
+        for panel in ripplePool {
+            panel.orderOut(nil)
+            panel.contentView = nil
+        }
+        ripplePool.removeAll()
     }
 }
 

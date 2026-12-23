@@ -480,14 +480,22 @@ actor ClipStore {
         return restored
     }
 
-    func wipeAll() async throws {
-        try modelContext.delete(model: ClipItem.self)
-        try modelContext.save()
-        recordCache = [:]
-        orderedRecords = []
-        hasVaultedRows = false
-        // Rows first, then the Keychain items, as in `eraseVault`.
-        try await vault.removeAll()
+    /// Erases clipboard history. By default preserves vaulted rows and Keychain secrets
+    /// (matching Settings > Storage); pass `includeVault: true` to clear everything.
+    func wipeAll(includeVault: Bool = false) async throws {
+        if includeVault {
+            try modelContext.delete(model: ClipItem.self)
+            try modelContext.save()
+            recordCache = [:]
+            orderedRecords = []
+            hasVaultedRows = false
+            // Rows first, then the Keychain items, as in `eraseVault`.
+            try await vault.removeAll()
+        } else {
+            try modelContext.delete(model: ClipItem.self, where: #Predicate { $0.vaultRef == nil })
+            try modelContext.save()
+            invalidateRecordCache()
+        }
     }
 
     @discardableResult

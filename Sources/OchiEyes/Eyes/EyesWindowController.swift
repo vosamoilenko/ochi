@@ -40,6 +40,8 @@ final class EyesWindowController {
     private var yieldingPanelDisplayID: CGDirectDisplayID?
     /// NotchClipboard's recording pill, level strip, or video HUD is up and owns the cutout.
     private var yieldsToPill = false
+    /// Display or system is asleep / screen locked / user session inactive.
+    private var isSystemSuspended = false
 
     init(settings: EyesSettings = EyesSettings(), model: EyesModel? = nil) {
         self.settings = settings
@@ -47,11 +49,11 @@ final class EyesWindowController {
     }
 
     var isVisible: Bool {
-        entries.contains { isVisible(on: $0.displayID) }
+        !isSystemSuspended && entries.contains { isVisible(on: $0.displayID) }
     }
 
     func isVisible(on displayID: CGDirectDisplayID) -> Bool {
-        guard entries.contains(where: { $0.displayID == displayID }) else { return false }
+        guard !isSystemSuspended, entries.contains(where: { $0.displayID == displayID }) else { return false }
         return Self.shouldShow(
             enabled: settings.isEnabled,
             yieldsToPill: yieldsToPill,
@@ -95,6 +97,13 @@ final class EyesWindowController {
     /// NotchClipboard's recording pill, level strip, or video HUD came up or went away.
     func pillVisible(_ visible: Bool) {
         yieldsToPill = visible
+        apply()
+    }
+
+    /// Display sleep, machine sleep, or session lock: tears down the clock until wake.
+    func setSystemSuspended(_ suspended: Bool) {
+        guard isSystemSuspended != suspended else { return }
+        isSystemSuspended = suspended
         apply()
     }
 

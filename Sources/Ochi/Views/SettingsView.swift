@@ -329,6 +329,13 @@ struct SettingsView: View {
                 HStack(spacing: Token.Metric.base) {
                     if meaningProblem != nil {
                         ChipButton(title: "Try again") { meaning?.setEnabled(true) }
+                    } else if !preferences.meaningSearchEnabled, meaning?.hasDownloadedModel == true {
+                        ChipButton(title: "Remove model") {
+                            Task {
+                                await meaning?.removeModel()
+                                usage = await storageUsage()
+                            }
+                        }
                     }
                     Toggle("", isOn: $preferences.meaningSearchEnabled)
                         .labelsHidden()
@@ -363,6 +370,17 @@ struct SettingsView: View {
             }
 
             if preferences.cliEnabled {
+                RowDivider()
+
+                SettingsRow(
+                    label: "Allow CLI write commands",
+                    detail: "Permits nclip push, paste, rm and star over the local socket. Off keeps access strictly read-only."
+                ) {
+                    Toggle("", isOn: $preferences.cliWriteEnabled)
+                        .labelsHidden()
+                        .toggleStyle(NotchSwitchStyle())
+                }
+
                 RowDivider()
 
                 SettingsRow(
