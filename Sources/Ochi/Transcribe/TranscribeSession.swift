@@ -40,6 +40,7 @@ final class TranscribeSession {
     private var recorder: MicRecorder?
     private var activeProvider: (any TranscriptionProvider)?
     private var activeReuse: BatchWindowReuseContext?
+    private var activeCoordinator: LiveResultCoordinator?
     /// Read at `startRecording`: by the time the transcript lands the user may have clicked elsewhere.
     private var dictationTarget: NSRunningApplication?
     private var liveTask: Task<Void, Never>?
@@ -67,6 +68,9 @@ final class TranscribeSession {
 
     private func startRecording() {
         guard state == .idle || isFailure(state) else { return }
+        if !Preferences.shared.hasUsedDictation {
+            Preferences.shared.hasUsedDictation = true
+        }
         let provider = makeProvider()
         let recorder = MicRecorder(
             deviceUID: inputDeviceUID.isEmpty ? nil : inputDeviceUID,
@@ -88,19 +92,22 @@ final class TranscribeSession {
             self.activeProvider = provider
             let reuse = BatchWindowReuseContext(maximumEntries: 32)
             self.activeReuse = reuse
+            let coordinator = LiveResultCoordinator()
+            self.activeCoordinator = coordinator
             dictationTarget = NSWorkspace.shared.frontmostApplication
             state = .recording(live: "")
             let showsCaptions = Preferences.shared.viz.showsLiveTranscript
-            // Always warm Parakeet and pre-decode completed 15 s windows while recording for sample-based
-            // providers; also run live captions when enabled for file-based providers.
+            // Always warm Parakeet, settle endpoints during pauses, and pre-decode completed 15 s windows
+            // while recording for sample-based providers; also run live captions when enabled for file providers.
             if provider.prefersAudioSamples || showsCaptions {
                 liveTask = Task.detached(priority: .userInitiated) { [weak self, weak recorder] in
                     guard !Task.isCancelled else { return }
                     // A failed preview must still allow the complete recording to be transcribed on stop.
                     try? await LiveTranscription.run(
-                        samples: stream.samples,
+                        snapshot: stream.snapshot,
                         updates: stream.updates,
                         reuse: reuse,
+                        coordinator: coordinator,
                         publishCaptions: showsCaptions
                     ) { [weak self, weak recorder] text in
                         guard let self, let recorder, self.recorder === recorder else { return }
@@ -131,8 +138,8 @@ final class TranscribeSession {
 
     private func stopRecording() {
         guard isRecording, let recorder else { return }
-        // Cancel before stopping the recorder so the drained tail buffer never launches a live ML pass
-        // that contends on ANE with the final transcription.
+        // Cancel the outer preview loop before stopping the recorder so no new live pass starts on the drained
+        // tail. An already-running endpoint pass stays alive inside `coordinator` for Path 2 adoption.
         let pendingLive = liveTask
         pendingLive?.cancel()
         liveTask = nil
@@ -143,10 +150,13 @@ final class TranscribeSession {
         activeProvider = nil
         let reuse = activeReuse
         activeReuse = nil
+        let coordinator = activeCoordinator
+        activeCoordinator = nil
         recordingStartedAt = nil
         endMicWait()
 
         guard let recording else {
+            coordinator?.cancelAll()
             state = .failed(
                 frames == 0
                     ? "The microphone could not be started."
@@ -155,14 +165,28 @@ final class TranscribeSession {
             return
         }
 
-        state = .transcribing
         let target = dictationTarget
         dictationTarget = nil
+
+        // Path 1 (0 ms): endpoint decode already settled with trailing silence and zero speech arrived after it.
+        if provider.prefersAudioSamples,
+           case .samples(let snapshot) = recording,
+           let instant = coordinator?.tryInstantResolve(finalSnapshot: snapshot)
+        {
+            coordinator?.cancelAll()
+            lastTranscript = instant.text
+            onTranscript?(instant.text, target)
+            state = .idle
+            return
+        }
+
+        state = .transcribing
         work = Task { [weak self] in
             await self?.finishRecording(
                 recording,
                 provider: provider,
                 reuse: reuse,
+                coordinator: coordinator,
                 pendingLive: pendingLive,
                 into: target
             )
@@ -173,6 +197,7 @@ final class TranscribeSession {
         _ recording: MicRecorder.Recording,
         provider: any TranscriptionProvider,
         reuse: BatchWindowReuseContext?,
+        coordinator: LiveResultCoordinator? = nil,
         pendingLive: Task<Void, Never>?,
         into target: NSRunningApplication?
     ) async {
@@ -184,16 +209,22 @@ final class TranscribeSession {
         }
         watchDownloads()
         do {
-            // Let any in-flight cancelled Parakeet preview step finish (~0-40 ms) so the final pass
-            // never contends on the ANE and sees any window just committed to `reuse`.
-            if provider.prefersAudioSamples {
-                await pendingLive?.value
-            }
             let segments: [TranscriptSegment]
             switch recording {
-            case .samples(let samples):
-                segments = try await provider.transcribe(samples: samples, reuse: reuse)
+            case .samples(let snapshot):
+                // Path 1 / Path 2: reuse settled or adopt an in-flight endpoint pass without cancelling it.
+                if provider.prefersAudioSamples,
+                   let settled = await coordinator?.resolveAtStop(finalSnapshot: snapshot)
+                {
+                    segments = settled.segments
+                } else {
+                    if provider.prefersAudioSamples {
+                        await pendingLive?.value
+                    }
+                    segments = try await provider.transcribe(samples: snapshot.samples, reuse: reuse)
+                }
             case .file(let url):
+                coordinator?.cancelAll()
                 segments = try await provider.transcribe(fileURL: url)
             }
             let text = TranscriptFormatter.plain(segments)
@@ -237,6 +268,8 @@ final class TranscribeSession {
     private func discardRecording() {
         liveTask?.cancel()
         liveTask = nil
+        activeCoordinator?.cancelAll()
+        activeCoordinator = nil
         if isRecording {
             recorder?.discard()
             recorder = nil

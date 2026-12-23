@@ -304,6 +304,10 @@ final class Preferences {
 
     var hasSeenWelcome: Bool { didSet { write(oldValue, hasSeenWelcome, Key.seenWelcome) } }
 
+    /// Set on first dictation so future launches and wakes gently prewarm Parakeet in the background
+    /// without adding launch RAM/CPU for users who never dictate.
+    var hasUsedDictation: Bool { didSet { write(oldValue, hasUsedDictation, Key.usedDictation) } }
+
     var launchAtLogin: Bool { didSet { write(oldValue, launchAtLogin, Key.launchAtLogin) } }
 
     // MARK: Init
@@ -324,6 +328,7 @@ final class Preferences {
             Key.undoDepth: Undo.defaultDepth,
             Key.bottomPaneHeight: Token.Metric.bottomPaneHeight,
             Key.seenWelcome: false,
+            Key.usedDictation: false,
             Key.launchAtLogin: false,
             Key.debugPanel: false,
             Key.cliEnabled: false,
@@ -353,6 +358,7 @@ final class Preferences {
         requiresAuthToReveal = defaults.bool(forKey: Key.requiresAuthToReveal)
         bitwardenEnabled = defaults.bool(forKey: Key.bitwardenEnabled)
         hasSeenWelcome = defaults.bool(forKey: Key.seenWelcome)
+        hasUsedDictation = defaults.bool(forKey: Key.usedDictation)
         launchAtLogin = defaults.bool(forKey: Key.launchAtLogin)
         ignoredApps = IgnoredApp.normalized(Self.decode([IgnoredApp].self, defaults, Key.ignoredApps) ?? [])
         imageOptimizations = ImageOptimization.clamped(
@@ -417,6 +423,7 @@ final class Preferences {
         static let transcribePaneHotkey = "transcribePaneHotkeyBinding"
         static let transcribeInputDeviceUID = "transcribeInputDeviceUID"
         static let seenWelcome = "hasSeenWelcome"
+        static let usedDictation = "hasUsedDictation"
         static let launchAtLogin = "launchAtLogin"
         static let glass = "glassSettings"
         static let eyes = "eyesAppearance"

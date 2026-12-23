@@ -11,7 +11,9 @@ final class MicCapture: @unchecked Sendable {
         let status: OSStatus
     }
 
-    static let chunksPerSecond = 10.0
+    /// 40 ms chunks keep capture-to-resampler latency low so endpoint detection fires promptly
+    /// and the ring drains quickly on stop.
+    static let chunksPerSecond = 25.0
     private static let maximumSlice: AVAudioFrameCount = 8192
 
     private let unit: AudioUnit
@@ -26,6 +28,8 @@ final class MicCapture: @unchecked Sendable {
     private let delivered = Atomic<Int>(0)
     private let onBuffer: @Sendable (AVAudioPCMBuffer) -> Void
     private var isDraining = false
+    private var hasStoppedIO = false
+    private var hasDisposed = false
 
     var deliveredFrames: Int { delivered.load(ordering: .relaxed) }
 
@@ -110,7 +114,8 @@ final class MicCapture: @unchecked Sendable {
         guard status == noErr else { throw Failure(step: step, status: status) }
     }
 
-    /// `stop()` must follow, also after a throw: the unit holds an unretained pointer to `self`.
+    /// `stop()` (or `stopAndDrain()` followed by `dispose()`) must follow, also after a throw:
+    /// the unit holds an unretained pointer to `self`.
     func start() throws {
         var callback = AURenderCallbackStruct(
             inputProc: Self.render,
@@ -126,15 +131,30 @@ final class MicCapture: @unchecked Sendable {
         try Self.check("start", AudioOutputUnitStart(unit))
     }
 
-    func stop() {
+    /// Halts capture and drains every remaining sample from the ring so no final syllable is lost.
+    func stopAndDrain() {
+        guard !hasStoppedIO else { return }
+        hasStoppedIO = true
         AudioOutputUnitStop(unit)
         if isDraining {
             isStopping.store(true, ordering: .releasing)
             wake.signal()
             drained.wait()
+            isDraining = false
         }
+    }
+
+    /// Tears down the HAL audio unit; safe to run asynchronously after `stopAndDrain()`.
+    func dispose() {
+        stopAndDrain()
+        guard !hasDisposed else { return }
+        hasDisposed = true
         AudioUnitUninitialize(unit)
         AudioComponentInstanceDispose(unit)
+    }
+
+    func stop() {
+        dispose()
     }
 
     // MARK: IO thread

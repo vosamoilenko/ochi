@@ -1,40 +1,155 @@
+import Accelerate
 import AVFoundation
 import CoreAudio
 import FluidAudio
 import Synchronization
 
-/// Resamples incoming microphone buffers to 16 kHz mono Float32 on the capture drain thread so
-/// live preview and final Parakeet transcription read directly from memory without an `.m4a` round-trip.
+/// Resamples incoming microphone buffers to 16 kHz mono Float32 on the capture drain thread and tracks
+/// per-20 ms adaptive speech energy so endpoint detection can settle Parakeet before the user taps Stop.
 final class SampleAccumulator: @unchecked Sendable {
     static let sampleRate: Double = 16_000
+    /// 20 ms analysis window at 16 kHz.
+    static let vadFrameSamples = 320
+
+    struct AudioSnapshot: Sendable {
+        let samples: [Float]
+        /// End sample index of the last frame above the adaptive speech threshold (0 if no speech detected).
+        let lastSpeechSampleEnd: Int
+        /// End sample index of the last frame above the strict quiet floor (conservative guard against clipping soft endings).
+        let lastStrictActivitySampleEnd: Int
+
+        var trailingSilenceSamples: Int {
+            guard lastSpeechSampleEnd > 0 else { return 0 }
+            return max(0, samples.count - lastSpeechSampleEnd)
+        }
+    }
+
+    struct AudioProgress: Sendable {
+        let sampleCount: Int
+        let lastSpeechSampleEnd: Int
+        let lastStrictActivitySampleEnd: Int
+
+        var trailingSilenceSamples: Int {
+            guard lastSpeechSampleEnd > 0 else { return 0 }
+            return max(0, sampleCount - lastSpeechSampleEnd)
+        }
+    }
+
+    private struct State {
+        var samples: [Float] = []
+        var noiseFloor: Float = 0.0015
+        var hasNoiseSample = false
+        var peakRMS: Float = 0
+        var lastSpeechSampleEnd = 0
+        var lastStrictActivitySampleEnd = 0
+    }
 
     private let converter = AudioConverter(resamplerQuality: .balanced)
-    private let samples = Mutex<[Float]>([])
+    private let state = Mutex<State>(State())
 
     @discardableResult
-    func append(_ buffer: AVAudioPCMBuffer) -> Int {
+    func append(_ buffer: AVAudioPCMBuffer) -> AudioProgress {
         guard let resampled = try? converter.resampleBuffer(buffer), !resampled.isEmpty else {
-            return count
+            return progress()
         }
-        return samples.withLock { store in
-            store.append(contentsOf: resampled)
-            return store.count
+        return append(samples: resampled)
+    }
+
+    @discardableResult
+    func append(samples chunk: [Float]) -> AudioProgress {
+        guard !chunk.isEmpty else { return progress() }
+        // Measure 20 ms frame RMS outside the mutex via Accelerate SIMD.
+        var frameRMS: [(endOffset: Int, rms: Float)] = []
+        frameRMS.reserveCapacity((chunk.count + Self.vadFrameSamples - 1) / Self.vadFrameSamples)
+        chunk.withUnsafeBufferPointer { buf in
+            guard let base = buf.baseAddress else { return }
+            var offset = 0
+            while offset < chunk.count {
+                let len = min(Self.vadFrameSamples, chunk.count - offset)
+                if len >= 64 {
+                    var rms: Float = 0
+                    vDSP_rmsqv(base + offset, 1, &rms, vDSP_Length(len))
+                    frameRMS.append((offset + len, rms))
+                }
+                offset += len
+            }
+        }
+
+        return state.withLock { store in
+            let baseOffset = store.samples.count
+            store.samples.append(contentsOf: chunk)
+
+            for entry in frameRMS {
+                let rms = entry.rms
+                if rms > store.peakRMS { store.peakRMS = rms }
+                if rms > 0 {
+                    if !store.hasNoiseSample {
+                        store.noiseFloor = min(max(rms, 0.0005), 0.008)
+                        store.hasNoiseSample = true
+                    } else if rms < store.noiseFloor {
+                        store.noiseFloor = max(0.0005, store.noiseFloor * 0.75 + rms * 0.25)
+                    } else if rms < store.noiseFloor * 1.8 {
+                        store.noiseFloor = min(0.008, store.noiseFloor * 0.985 + rms * 0.015)
+                    }
+                }
+                let speechThreshold = min(
+                    0.012 as Float,
+                    max(0.0025, max(store.noiseFloor * 2.5, min(0.008, store.peakRMS * 0.12)))
+                )
+                let strictThreshold = max(
+                    0.0015 as Float,
+                    min(speechThreshold * 0.75, max(store.noiseFloor * 1.8, 0.0015))
+                )
+                let endSample = baseOffset + entry.endOffset
+                if rms >= speechThreshold {
+                    store.lastSpeechSampleEnd = endSample
+                    store.lastStrictActivitySampleEnd = endSample
+                } else if rms >= strictThreshold {
+                    store.lastStrictActivitySampleEnd = endSample
+                }
+            }
+
+            return AudioProgress(
+                sampleCount: store.samples.count,
+                lastSpeechSampleEnd: store.lastSpeechSampleEnd,
+                lastStrictActivitySampleEnd: store.lastStrictActivitySampleEnd
+            )
         }
     }
 
     var count: Int {
-        samples.withLock { $0.count }
+        state.withLock { $0.samples.count }
     }
 
-    func snapshot() -> [Float] {
-        samples.withLock { $0 }
+    func progress() -> AudioProgress {
+        state.withLock {
+            AudioProgress(
+                sampleCount: $0.samples.count,
+                lastSpeechSampleEnd: $0.lastSpeechSampleEnd,
+                lastStrictActivitySampleEnd: $0.lastStrictActivitySampleEnd
+            )
+        }
     }
 
-    func takeAll() -> [Float] {
-        samples.withLock { store in
-            let all = store
-            store = []
-            return all
+    func snapshot() -> AudioSnapshot {
+        state.withLock {
+            AudioSnapshot(
+                samples: $0.samples,
+                lastSpeechSampleEnd: $0.lastSpeechSampleEnd,
+                lastStrictActivitySampleEnd: $0.lastStrictActivitySampleEnd
+            )
+        }
+    }
+
+    func takeAll() -> AudioSnapshot {
+        state.withLock { store in
+            let snap = AudioSnapshot(
+                samples: store.samples,
+                lastSpeechSampleEnd: store.lastSpeechSampleEnd,
+                lastStrictActivitySampleEnd: store.lastStrictActivitySampleEnd
+            )
+            store = State()
+            return snap
         }
     }
 }
@@ -42,7 +157,7 @@ final class SampleAccumulator: @unchecked Sendable {
 @MainActor
 final class MicRecorder {
     enum Recording: Sendable {
-        case samples([Float])
+        case samples(SampleAccumulator.AudioSnapshot)
         case file(URL)
     }
 
@@ -51,7 +166,7 @@ final class MicRecorder {
     private var sidecar: AudioSidecar?
     private var accumulator: SampleAccumulator?
     private var rig: MicRig?
-    private var continuation: AsyncStream<Int>.Continuation?
+    private var continuation: AsyncStream<SampleAccumulator.AudioProgress>.Continuation?
     private(set) var sidecarURL: URL?
 
     private nonisolated let frames = FrameCounter()
@@ -86,7 +201,10 @@ final class MicRecorder {
     func start(
         onLive: @escaping @MainActor () -> Void,
         onFailure: @escaping @MainActor (String) -> Void
-    ) throws -> (updates: AsyncStream<Int>, samples: @Sendable () -> [Float]) {
+    ) throws -> (
+        updates: AsyncStream<SampleAccumulator.AudioProgress>,
+        snapshot: @Sendable () -> SampleAccumulator.AudioSnapshot
+    ) {
         let sidecar: AudioSidecar?
         if writesAudioFile {
             let created = try AudioSidecar(prefix: "notch-mic")
@@ -103,7 +221,7 @@ final class MicRecorder {
         self.accumulator = accumulator
 
         let (stream, continuation) = AsyncStream.makeStream(
-            of: Int.self,
+            of: SampleAccumulator.AudioProgress.self,
             bufferingPolicy: .bufferingNewest(1)
         )
         self.continuation = continuation
@@ -120,8 +238,8 @@ final class MicRecorder {
                 }
                 sidecar?.write(handedOver)
                 AudioLevels.measure(handedOver, into: meter)
-                let totalSamples = accumulator.append(handedOver)
-                continuation.yield(totalSamples)
+                let progress = accumulator.append(handedOver)
+                continuation.yield(progress)
             },
             onFailure: { message in
                 Task { @MainActor in onFailure(message) }
@@ -140,7 +258,9 @@ final class MicRecorder {
         continuation?.finish()
         continuation = nil
         meter.reset()
-        let samples = accumulator?.takeAll() ?? []
+        let snapshot = accumulator?.takeAll() ?? SampleAccumulator.AudioSnapshot(
+            samples: [], lastSpeechSampleEnd: 0, lastStrictActivitySampleEnd: 0
+        )
         accumulator = nil
         if let url = sidecarURL {
             sidecarURL = nil
@@ -150,10 +270,10 @@ final class MicRecorder {
             }
             return .file(url)
         }
-        guard Double(samples.count) / SampleAccumulator.sampleRate >= Self.minimumDuration else {
+        guard Double(snapshot.samples.count) / SampleAccumulator.sampleRate >= Self.minimumDuration else {
             return nil
         }
-        return .samples(samples)
+        return .samples(snapshot)
     }
 
     func discard() {
@@ -182,13 +302,15 @@ final class MicRecorder {
     }
 }
 
-/// `@unchecked Sendable`: every stored property is read and written on `queue` only.
+/// `@unchecked Sendable`: every stored property is read and written on `Self.audioQueue` only.
 private final class MicRig: @unchecked Sendable {
     private static let attempts = 6
     private static let retryDelay: DispatchTimeInterval = .milliseconds(150)
     private static let silenceLimit: DispatchTimeInterval = .seconds(1)
 
-    private let queue = DispatchQueue(label: "NotchClipboard.MicRig", qos: .userInitiated)
+    /// Shared serial CoreAudio queue: lets `stop()` return right after `stopAndDrain()` while
+    /// HAL listener removal + uninitialize + dispose finish asynchronously strictly before any next `arm()`.
+    private static let audioQueue = DispatchQueue(label: "NotchClipboard.MicRig", qos: .userInitiated)
     private let deviceUID: String?
     private let onBuffer: @Sendable (AVAudioPCMBuffer) -> Void
     private let onFailure: @Sendable (String) -> Void
@@ -228,26 +350,40 @@ private final class MicRig: @unchecked Sendable {
     }
 
     func start() {
-        queue.async {
+        Self.audioQueue.async {
             self.isRunning = true
             self.arm(attempt: 0)
         }
     }
 
     func stop() {
-        queue.sync {
+        var toDispose: (capture: MicCapture?, watches: [(object: AudioObjectID, address: AudioObjectPropertyAddress)]) = (nil, [])
+        Self.audioQueue.sync {
             isRunning = false
-            disarm()
+            generation += 1
+            toDispose = (capture, watches)
+            capture = nil
+            watches = []
+            toDispose.capture?.stopAndDrain()
+        }
+        if toDispose.capture != nil || !toDispose.watches.isEmpty {
+            let token = self.token
+            let capture = toDispose.capture
+            let watches = toDispose.watches
+            Self.audioQueue.async {
+                Self.removeWatches(watches, token: token)
+                capture?.dispose()
+            }
         }
     }
 
     /// A headset changing profile announces several changes in a row; they become one new unit.
     private func deviceChanged() {
-        queue.async {
+        Self.audioQueue.async {
             guard self.isRunning else { return }
             self.generation += 1
             let changed = self.generation
-            self.queue.asyncAfter(deadline: .now() + Self.retryDelay) {
+            Self.audioQueue.asyncAfter(deadline: .now() + Self.retryDelay) {
                 guard self.generation == changed else { return }
                 self.arm(attempt: 0)
             }
@@ -285,7 +421,7 @@ private final class MicRig: @unchecked Sendable {
         }
         // A Bluetooth headset switching A2DP to HFP as capture starts can leave the unit running with no callbacks
         // and no error, so a start that stays silent is replaced by a new unit around the format the device took.
-        queue.asyncAfter(deadline: .now() + Self.silenceLimit) { [weak self] in
+        Self.audioQueue.asyncAfter(deadline: .now() + Self.silenceLimit) { [weak self] in
             guard let self, self.generation == armed, self.capture?.deliveredFrames == 0 else { return }
             self.retry(attempt, generation: armed, immediately: true)
         }
@@ -297,7 +433,7 @@ private final class MicRig: @unchecked Sendable {
             fail("The microphone could not be started.")
             return
         }
-        queue.asyncAfter(deadline: .now() + (immediately ? .milliseconds(0) : Self.retryDelay)) { [weak self] in
+        Self.audioQueue.asyncAfter(deadline: .now() + (immediately ? .milliseconds(0) : Self.retryDelay)) { [weak self] in
             guard let self, self.generation == armed else { return }
             self.arm(attempt: attempt + 1)
         }
@@ -310,15 +446,22 @@ private final class MicRig: @unchecked Sendable {
     }
 
     private func disarm() {
+        Self.removeWatches(watches, token: token)
+        watches = []
+        capture?.dispose()
+        capture = nil
+    }
+
+    private static func removeWatches(
+        _ watches: [(object: AudioObjectID, address: AudioObjectPropertyAddress)],
+        token: Int
+    ) {
         for watch in watches {
             var address = watch.address
             AudioObjectRemovePropertyListener(
                 watch.object, &address, Self.deviceChanged, UnsafeMutableRawPointer(bitPattern: token)
             )
         }
-        watches = []
-        capture?.stop()
-        capture = nil
     }
 
     private func watch(_ device: AudioObjectID, followsDefault: Bool) {

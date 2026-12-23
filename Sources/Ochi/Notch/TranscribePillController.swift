@@ -243,6 +243,7 @@ final class TranscribePillController {
         case (_, .downloading) where stripOwnsRun: .nothing
         case (_, .failed) where stripOwnsRun: .nothing
         case (.recording, .transcribing): .stepAside
+        case (.recording, .idle): stripOwnsRun ? .nothing : .stepAside
         case (.transcribing, .idle): steppedAside ? .nothing : .flash
         case (_, .idle): .nothing
         case (_, .transcribing): steppedAside ? .nothing : .show

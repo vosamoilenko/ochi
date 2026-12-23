@@ -10,9 +10,9 @@ actor SpeechModels {
         var fraction: Double
     }
 
-    /// Keep Parakeet warm across normal dictation gaps (typically 10-25 minutes).
+    /// Keep Parakeet warm across an entire working session (60 min).
     /// macOS memory pressure still evicts immediately via `handleMemoryPressure`.
-    static let idleLimit: Duration = .seconds(1800)
+    static let idleLimit: Duration = .seconds(3600)
     private let idleLimit: Duration
 
     private(set) var progress: Progress?
@@ -27,12 +27,14 @@ actor SpeechModels {
     private var leases = 0
 
     private var asr: AsrModels?
+    private var cachedManager: AsrManager?
+    private var cachedDecoderLayers = 2
     private var asrLoad: Task<AsrModels, any Error>?
     private var lastUse = ContinuousClock.now
     private var idleEviction: Task<Void, Never>?
     private let memoryPressure: any DispatchSourceMemoryPressure
 
-    /// Test seam: when set, `hasCachedWeights()` and `loadToken()` exercise eviction/retry without CoreML weights.
+    /// Test seam: exercises eviction, leases, and retry without loading CoreML weights.
     private var testResident = false
     private var testLoad: Task<Void, any Error>?
 
@@ -86,16 +88,46 @@ actor SpeechModels {
         // weights, while a critical-pressure `unload()` cancels `task` so its result is not re-cached.
         if !task.isCancelled {
             asr = models
+            let manager = AsrManager(config: ParakeetTranscriptionProvider.asrConfig, models: models)
+            cachedManager = manager
+            cachedDecoderLayers = await manager.decoderLayerCount
             // Re-arm eviction in case `unload()` cleared `idleEviction` while `asrLoad` was in flight.
             touch()
         }
         return models
     }
 
-    /// Warm Parakeet when weights are already cached on disk (never triggers a network download).
+    /// Returns the persistent, already-configured `AsrManager` so callers never pay per-utterance
+    /// vocabulary scanning, `AudioConverter` setup, or `MLArrayCache` re-warming.
+    func asrManager() async throws -> (manager: AsrManager, decoderLayers: Int) {
+        touch()
+        if let cachedManager {
+            return (cachedManager, cachedDecoderLayers)
+        }
+        let models = try await asrModels()
+        if let cachedManager {
+            return (cachedManager, cachedDecoderLayers)
+        }
+        let manager = AsrManager(config: ParakeetTranscriptionProvider.asrConfig, models: models)
+        let layers = await manager.decoderLayerCount
+        if asr != nil {
+            cachedManager = manager
+            cachedDecoderLayers = layers
+        }
+        return (manager, layers)
+    }
+
+    /// Warm Parakeet weights and run a one-time silent ANE pass when weights are already cached on disk
+    /// (never triggers a network download) so the first real utterance hits a hot ANE plan (~50 ms).
     func prewarm() async {
         guard AsrModels.modelsExist(at: AsrModels.defaultCacheDirectory(for: .v3)) else { return }
-        _ = try? await asrModels()
+        let wasLoaded = cachedManager != nil
+        guard let (manager, layers) = try? await asrManager() else { return }
+        if !wasLoaded, leases == 0 {
+            var decoder = TdtDecoderState.make(decoderLayers: layers)
+            let silence = [Float](repeating: 0, count: 16_000)
+            _ = try? await manager.transcribe(silence, decoderState: &decoder)
+        }
     }
 
     // MARK: Eviction
@@ -113,6 +145,7 @@ actor SpeechModels {
     func unload() {
         asrLoad?.cancel()
         asr = nil
+        cachedManager = nil
         testLoad?.cancel()
         testResident = false
         idleEviction?.cancel()
