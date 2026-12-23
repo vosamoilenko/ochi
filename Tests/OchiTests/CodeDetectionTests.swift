@@ -94,6 +94,14 @@ struct HighlightEngineTests {
         #expect(CodeScope.named("variable.constant") == .property)
         #expect(CodeScope.named("something-nobody-has-heard-of") == .plain)
     }
+
+    @Test func multiByteUTF8AndNumericEntitiesRoundTrip() {
+        let html = #"<span class="hljs-comment">// café 日本語 🚀 &amp; &#x1F525; &#65;</span> <span class="hljs-title function_">run</span>"#
+        let spans = HighlightEngine.spans(fromHighlightedHTML: html)
+        #expect(spans.map(\.text).joined() == "// café 日本語 🚀 & 🔥 A run")
+        #expect(spans.first?.scope == .comment)
+        #expect(spans.last?.scope == .entity)
+    }
 }
 
 @Suite("Code detection")

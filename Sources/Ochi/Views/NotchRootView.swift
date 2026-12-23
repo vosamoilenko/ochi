@@ -8,9 +8,16 @@ struct NotchRootView: View {
     var measuredNotchWidth: CGFloat = Token.Metric.syntheticNotchWidth
     var hasHardwareNotch = false
 
+    @State private var keepShellMounted = false
+    @State private var collapseUnmountTask: Task<Void, Never>?
+
+    private var showsShell: Bool { model.isExpanded || keepShellMounted }
+
     var body: some View {
         VStack(spacing: 0) {
-            shell
+            if showsShell {
+                shell
+            }
             if let pane = model.bottomPane, model.isExpanded {
                 Spacer(minLength: Token.Metric.shelfToBottomPane)
                     .frame(height: Token.Metric.shelfToBottomPane)
@@ -27,9 +34,22 @@ struct NotchRootView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .onChange(of: model.isExpanded) { _, isExpanded in
-            guard isExpanded, PerfProbe.shared.isEnabled else { return }
-            // A turn later: the expanded frame is committed to the render server only when this run-loop turn ends.
-            DispatchQueue.main.async { PerfProbe.shared.end("panel.toFirstFrame") }
+            collapseUnmountTask?.cancel()
+            collapseUnmountTask = nil
+            if isExpanded {
+                keepShellMounted = true
+                if PerfProbe.shared.isEnabled {
+                    // A turn later: the expanded frame is committed to the render server only when this run-loop turn ends.
+                    DispatchQueue.main.async { PerfProbe.shared.end("panel.toFirstFrame") }
+                }
+            } else {
+                // Keep mounted through the collapse spring, then tear down `.glassEffect` & shelf surfaces while idle.
+                collapseUnmountTask = Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(420))
+                    guard !Task.isCancelled, !model.isExpanded else { return }
+                    keepShellMounted = false
+                }
+            }
         }
         .environment(\.keyboardOwner, keyboard)
     }

@@ -145,6 +145,9 @@ final class TranscribePillController {
                 panels[entry.displayID]?.orderOutFading()
             }
         }
+        if anyShown, preferences.viz.showsLiveTranscript {
+            Task(priority: .utility) { await SpeechModels.shared.prewarm() }
+        }
         if reportedVisibility != anyShown {
             reportedVisibility = anyShown
             onVisibilityChanged?(anyShown)

@@ -32,6 +32,7 @@ final class NotchWindowController {
     private var isPointerInPanel = false
     private let keyboard = KeyboardOwner()
     private var panel: KeyPanel?
+    private var panelOrderOutTask: Task<Void, Never>?
     private var geometry: NotchGeometry?
     private var framedHeight: CGFloat?
     private var currentScreen: NSScreen?
@@ -123,6 +124,8 @@ final class NotchWindowController {
         }
         hotkeyWakeTask?.cancel()
         hotkeyWakeTask = nil
+        panelOrderOutTask?.cancel()
+        panelOrderOutTask = nil
         removeHotkeyRecoveryObservers()
         model.onStateSettled = nil
         hover.stop()
@@ -275,7 +278,7 @@ final class NotchWindowController {
             contentRect: geometry.panelFrame,
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
-            defer: false
+            defer: true
         )
         panel.onKeyDown = { [weak self] event in
             self?.handle(event) ?? false
@@ -313,7 +316,9 @@ final class NotchWindowController {
         hosting.frame = CGRect(origin: .zero, size: geometry.panelFrame.size)
         panel.contentView = hosting
 
-        panel.orderFrontRegardless()
+        if model.state.isExpanded {
+            panel.orderFrontRegardless()
+        }
         self.panel = panel
         applyMouseHandling()
     }
@@ -348,10 +353,25 @@ final class NotchWindowController {
                 self.applyHoverKeys()
                 let expanded = self.model.state.isExpanded
                 let panelDisplayID = expanded ? self.currentScreen?.displayID : nil
+                self.applyPanelVisibility(expanded: expanded)
                 self.pill?.panelExpanded(expanded, on: panelDisplayID)
                 self.viz?.panelExpanded(expanded, on: panelDisplayID)
                 self.publishSurface()
                 self.observePresentation()
+            }
+        }
+    }
+
+    private func applyPanelVisibility(expanded: Bool) {
+        panelOrderOutTask?.cancel()
+        panelOrderOutTask = nil
+        if expanded {
+            panel?.orderFrontRegardless()
+        } else {
+            panelOrderOutTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(420))
+                guard let self, !Task.isCancelled, !self.model.state.isExpanded else { return }
+                self.panel?.orderOut(nil)
             }
         }
     }
