@@ -171,8 +171,10 @@ final class PasteService {
             return .copiedWithoutTrust
         }
 
-        target?.activate()
-        try? await Task.sleep(for: Self.activationSettle)
+        if let target, !target.isActive {
+            target.activate()
+            try? await Task.sleep(for: Self.activationSettle)
+        }
 
         await waitForStrayModifiers()
         postCommandV()
