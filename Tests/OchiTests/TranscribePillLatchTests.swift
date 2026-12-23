@@ -36,6 +36,15 @@ struct StubTranscriptionProvider: TranscriptionProvider {
             == .nothing)
         #expect(Pill.reaction(from: .transcribing, to: .idle, steppedAside: true) == .nothing)
         #expect(Pill.reaction(from: .transcribing, to: .idle, steppedAside: false) == .flash)
+        // Instant Path 1 stop transitions straight from `.recording` to `.idle` and still steps the pill aside.
+        #expect(
+            Pill.reaction(from: .recording(live: "done"), to: .idle, steppedAside: false, stripOwnsRun: false)
+                == .stepAside
+        )
+        #expect(
+            Pill.reaction(from: .recording(live: "done"), to: .idle, steppedAside: false, stripOwnsRun: true)
+                == .nothing
+        )
     }
 
 
