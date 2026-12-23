@@ -85,11 +85,39 @@ struct Clip: Identifiable, Equatable {
     /// Class-backed so passing `needle` across 10k–50k clips fits in a single register without
     /// spilling past Swift's 3-word register ABI when holding both `lowered` and `asciiPrefilter`.
     final class SearchNeedle: Sendable {
+        struct CompiledASCII: Sendable {
+            let bytes: [UInt8]
+            let first: UInt8
+            let firstMask: UInt8
+            let last: UInt8
+            let lastMask: UInt8
+            let firstVec: SIMD16<UInt8>
+            let firstMaskVec: SIMD16<UInt8>
+            let lastVec: SIMD16<UInt8>
+            let lastMaskVec: SIMD16<UInt8>
+
+            init(_ bytes: [UInt8]) {
+                self.bytes = bytes
+                let f = bytes[0]
+                let fm: UInt8 = (f >= 97 && f <= 122) ? 0x20 : 0
+                let l = bytes[bytes.count &- 1]
+                let lm: UInt8 = (l >= 97 && l <= 122) ? 0x20 : 0
+                self.first = f
+                self.firstMask = fm
+                self.last = l
+                self.lastMask = lm
+                self.firstVec = SIMD16<UInt8>(repeating: f)
+                self.firstMaskVec = SIMD16<UInt8>(repeating: fm)
+                self.lastVec = SIMD16<UInt8>(repeating: l)
+                self.lastMaskVec = SIMD16<UInt8>(repeating: lm)
+            }
+        }
+
         let lowered: String
-        let asciiBytes: [UInt8]?
+        let asciiCompiled: CompiledASCII?
         /// Longest contiguous run of ASCII bytes inside a non-ASCII query that cannot fold from any non-ASCII scalar
         /// (everything `< 0x80` except `'k'` -> `U+212A` and `'s'` -> `U+017F`).
-        let asciiPrefilter: [UInt8]?
+        let asciiPrefilter: CompiledASCII?
 
         init?(_ query: String) {
             let trimmed = query.trimmingCharacters(in: .whitespaces)
@@ -97,21 +125,21 @@ struct Clip: Identifiable, Equatable {
             let lowered = trimmed.lowercased()
             self.lowered = lowered
             if lowered.utf8.allSatisfy({ $0 < 0x80 }) {
-                self.asciiBytes = Array(lowered.utf8)
+                self.asciiCompiled = CompiledASCII(Array(lowered.utf8))
                 self.asciiPrefilter = nil
             } else {
-                self.asciiBytes = nil
-                self.asciiPrefilter = Self.longestSafeASCIIRun(in: lowered)
+                self.asciiCompiled = nil
+                self.asciiPrefilter = Self.longestSafeASCIIRun(in: lowered).map(CompiledASCII.init)
             }
         }
 
         func matches(_ field: String?) -> Bool {
             guard let field, !field.isEmpty else { return false }
-            if let needle = asciiBytes {
-                return Self.asciiContains(field, lowerNeedleUTF8: needle)
+            if let compiled = asciiCompiled {
+                return Self.asciiContains(field, needle: compiled)
             }
             if let prefilter = asciiPrefilter,
-               !Self.asciiContains(field, lowerNeedleUTF8: prefilter)
+               !Self.asciiContains(field, needle: prefilter)
             {
                 return false
             }
@@ -138,45 +166,74 @@ struct Clip: Identifiable, Equatable {
 
         private static func hasNonASCIIByte(_ string: String) -> Bool {
             let result: Bool? = string.utf8.withContiguousStorageIfAvailable { buf in
-                for b in buf where b >= 0x80 { return true }
+                guard let base = buf.baseAddress else { return false }
+                let count = buf.count
+                var i = 0
+                let raw = UnsafeRawPointer(base)
+                while i &+ 16 <= count {
+                    let v = raw.loadUnaligned(fromByteOffset: i, as: SIMD16<UInt8>.self)
+                    if v.max() >= 0x80 { return true }
+                    i &+= 16
+                }
+                while i < count {
+                    if base[i] >= 0x80 { return true }
+                    i &+= 1
+                }
                 return false
             }
             if let result { return result }
             return string.utf8.contains { $0 >= 0x80 }
         }
 
-        /// Zero-allocation first+last byte case-folding UTF-8 scan for ASCII needles.
-        private static func asciiContains(_ haystack: String, lowerNeedleUTF8 needle: [UInt8]) -> Bool {
-            let needleCount = needle.count
+        /// SIMD16 (NEON) first+last byte case-folding UTF-8 scan for ASCII needles.
+        /// For ASCII letters `'a'...'z'`, `(b | 0x20) == lower` is exact with zero branches because
+        /// clearing bit 5 of `0x61...0x7A` yields exclusively `0x41...0x5A` (`'A'...'Z'`).
+        private static func asciiContains(_ haystack: String, needle: CompiledASCII) -> Bool {
+            let bytes = needle.bytes
+            let needleCount = bytes.count
             guard needleCount > 0 else { return true }
             let found: Bool? = haystack.utf8.withContiguousStorageIfAvailable { buf in
                 let haystackCount = buf.count
                 guard needleCount <= haystackCount, let hBase = buf.baseAddress else { return false }
-                return needle.withUnsafeBufferPointer { nBuf in
-                    guard let nBase = nBuf.baseAddress else { return false }
-                    let first = nBase[0]
-                    let limit = haystackCount &- needleCount
-                    if needleCount == 1 {
-                        for i in 0...limit {
-                            let b = hBase[i]
-                            let f = (b >= 65 && b <= 90) ? (b &+ 32) : b
-                            if f == first { return true }
-                        }
-                        return false
-                    }
-                    let lastIdx = needleCount &- 1
-                    let last = nBase[lastIdx]
+                let limit = haystackCount &- needleCount
+                let raw = UnsafeRawPointer(hBase)
+                let first = needle.first
+                let firstMask = needle.firstMask
+                if needleCount == 1 {
+                    let firstVec = needle.firstVec
+                    let firstMaskVec = needle.firstMaskVec
                     var i = 0
+                    while i &+ 15 <= limit {
+                        let v = raw.loadUnaligned(fromByteOffset: i, as: SIMD16<UInt8>.self)
+                        if any((v | firstMaskVec) .== firstVec) { return true }
+                        i &+= 16
+                    }
                     while i <= limit {
-                        let b = hBase[i]
-                        let fb = (b >= 65 && b <= 90) ? (b &+ 32) : b
-                        if fb == first {
-                            let lb = hBase[i &+ lastIdx]
-                            let flb = (lb >= 65 && lb <= 90) ? (lb &+ 32) : lb
-                            if flb == last {
+                        if (hBase[i] | firstMask) == first { return true }
+                        i &+= 1
+                    }
+                    return false
+                }
+                return bytes.withUnsafeBufferPointer { nBuf in
+                    guard let nBase = nBuf.baseAddress else { return false }
+                    let lastIdx = needleCount &- 1
+                    let last = needle.last
+                    let lastMask = needle.lastMask
+                    let firstVec = needle.firstVec
+                    let firstMaskVec = needle.firstMaskVec
+                    let lastVec = needle.lastVec
+                    let lastMaskVec = needle.lastMaskVec
+                    var i = 0
+                    while i &+ 15 <= limit {
+                        let vFirst = raw.loadUnaligned(fromByteOffset: i, as: SIMD16<UInt8>.self)
+                        let vLast = raw.loadUnaligned(fromByteOffset: i &+ lastIdx, as: SIMD16<UInt8>.self)
+                        let both = ((vFirst | firstMaskVec) .== firstVec) .& ((vLast | lastMaskVec) .== lastVec)
+                        if any(both) {
+                            for lane in 0..<16 where both[lane] {
+                                let pos = i &+ lane
                                 var j = 1
                                 while j < lastIdx {
-                                    let c = hBase[i &+ j]
+                                    let c = hBase[pos &+ j]
                                     let fc = (c >= 65 && c <= 90) ? (c &+ 32) : c
                                     if fc != nBase[j] { break }
                                     j &+= 1
@@ -184,12 +241,25 @@ struct Clip: Identifiable, Equatable {
                                 if j == lastIdx { return true }
                             }
                         }
+                        i &+= 16
+                    }
+                    while i <= limit {
+                        if (hBase[i] | firstMask) == first && (hBase[i &+ lastIdx] | lastMask) == last {
+                            var j = 1
+                            while j < lastIdx {
+                                let c = hBase[i &+ j]
+                                let fc = (c >= 65 && c <= 90) ? (c &+ 32) : c
+                                if fc != nBase[j] { break }
+                                j &+= 1
+                            }
+                            if j == lastIdx { return true }
+                        }
                         i &+= 1
                     }
                     return false
                 }
             }
-            return found ?? haystack.lowercased().contains(String(decoding: needle, as: UTF8.self))
+            return found ?? haystack.lowercased().contains(String(decoding: bytes, as: UTF8.self))
         }
     }
 
