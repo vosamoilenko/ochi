@@ -1535,9 +1535,13 @@ final class AppModel {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         if let paste {
-            Task {
-                let outcome = await paste.deliverTranscript(trimmed, to: target)
+            if let outcome = paste.deliverTranscriptFast(trimmed, to: target) {
                 apply(outcome)
+            } else {
+                Task {
+                    let outcome = await paste.deliverTranscript(trimmed, to: target)
+                    apply(outcome)
+                }
             }
         }
         guard let store else { return }
