@@ -163,22 +163,25 @@ final class AppModel {
     @ObservationIgnored private(set) var visibleClipIDSet: Set<UUID> = []
 
     private func refreshVisibleClips() {
-        PerfProbe.shared.count("visibleClips.refresh")
-        // `clips` is maintained sorted descending by `createdAt`, so filtering preserves order with no O(N log N) re-sort.
-        let filter = state.filter
-        if let needle = Clip.SearchNeedle(state.searchQuery) {
-            let literal = clips.filter { filter.matches($0) && $0.matchesSearch(needle) }
-            visibleClips = literal + relatedClips(excluding: literal, filter: filter)
-        } else if filter == .recent {
-            visibleClips = clips
-        } else {
-            visibleClips = clips.filter { filter.matches($0) }
-        }
-        visibleClipIDs = visibleClips.map(\.id)
-        visibleClipIDSet = Set(visibleClipIDs)
-        // `clips`, not `visibleClips`: a filtered-out row still exists, and its external edit must survive.
-        if let id = externalEditClipID, !clips.contains(where: { $0.id == id }) {
-            endExternalEdit()
+        PerfProbe.shared.measure("visibleClips.refresh") {
+            // `clips` is maintained sorted descending by `createdAt`, so filtering preserves order with no O(N log N) re-sort.
+            let filter = state.filter
+            if let needle = Clip.SearchNeedle(state.searchQuery) {
+                let literal = PerfProbe.shared.measure("search.literal") {
+                    clips.filter { filter.matches($0) && $0.matchesSearch(needle) }
+                }
+                visibleClips = literal + relatedClips(excluding: literal, filter: filter)
+            } else if filter == .recent {
+                visibleClips = clips
+            } else {
+                visibleClips = clips.filter { filter.matches($0) }
+            }
+            visibleClipIDs = visibleClips.map(\.id)
+            visibleClipIDSet = Set(visibleClipIDs)
+            // `clips`, not `visibleClips`: a filtered-out row still exists, and its external edit must survive.
+            if let id = externalEditClipID, !clips.contains(where: { $0.id == id }) {
+                endExternalEdit()
+            }
         }
     }
 
@@ -195,7 +198,9 @@ final class AppModel {
         meaningTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(150))
             guard !Task.isCancelled else { return }
-            let hits = await meaning.hits(for: query)
+            let hits = await PerfProbe.shared.measureAsync("search.meaning") {
+                await meaning.hits(for: query)
+            }
             guard !Task.isCancelled, let self, state.searchQuery == query, !hits.isEmpty else { return }
             meaningHits = (query, hits)
             refreshVisibleClips()

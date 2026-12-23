@@ -20,25 +20,29 @@ actor HighlightEngine {
     private var registeredLanguages: [String: Bool] = [:]
 
     func detect(_ source: String) -> CodeDetection? {
-        guard let hljs = engine() else { return nil }
-        guard let result = hljs.invokeMethod(
-            "highlightAuto",
-            withArguments: [Self.split(source).head, Self.detectableLanguages]
-        ) else { return nil }
-        guard let language = result.objectForKeyedSubscript("language")?.toString(),
-              !language.isEmpty, language != "undefined"
-        else { return nil }
-        let relevance = Int(result.objectForKeyedSubscript("relevance")?.toInt32() ?? 0)
-        return CodeDetection(language: language, relevance: relevance)
+        PerfProbe.shared.measure("highlight.detect") {
+            guard let hljs = engine() else { return nil }
+            guard let result = hljs.invokeMethod(
+                "highlightAuto",
+                withArguments: [Self.split(source).head, Self.detectableLanguages]
+            ) else { return nil }
+            guard let language = result.objectForKeyedSubscript("language")?.toString(),
+                  !language.isEmpty, language != "undefined"
+            else { return nil }
+            let relevance = Int(result.objectForKeyedSubscript("relevance")?.toInt32() ?? 0)
+            return CodeDetection(language: language, relevance: relevance)
+        }
     }
 
     func spans(_ source: String, language: String?) -> [CodeSpan] {
-        let plain = [CodeSpan(text: source, scope: .plain)]
-        guard let hljs = engine() else { return plain }
-        let (head, tail) = Self.split(source)
-        let highlighted = spans(head, language: language, hljs: hljs)
-            ?? [CodeSpan(text: head, scope: .plain)]
-        return tail.isEmpty ? highlighted : highlighted + [CodeSpan(text: tail, scope: .plain)]
+        PerfProbe.shared.measure("highlight.spans") {
+            let plain = [CodeSpan(text: source, scope: .plain)]
+            guard let hljs = engine() else { return plain }
+            let (head, tail) = Self.split(source)
+            let highlighted = spans(head, language: language, hljs: hljs)
+                ?? [CodeSpan(text: head, scope: .plain)]
+            return tail.isEmpty ? highlighted : highlighted + [CodeSpan(text: tail, scope: .plain)]
+        }
     }
 
     static let highlightLimit = 64 * 1024

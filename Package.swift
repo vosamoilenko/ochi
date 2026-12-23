@@ -91,5 +91,18 @@ let package = Package(
             path: "Tests/OchiEyesTests",
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),
+        .testTarget(
+            name: "OchiPerf",
+            dependencies: [
+                "Ochi", "OchiWire", "OchiCLI", "CaptureCore", "CaptureStudio", "OchiEyes",
+                .product(name: "AnnotationCore", package: "AnnotationTools"),
+                .product(name: "AnnotationEditor", package: "AnnotationTools"),
+                .product(name: "AnnotationRender", package: "AnnotationTools"),
+                .product(name: "AnnotationTools", package: "AnnotationTools"),
+                .product(name: "AnnotationUI", package: "AnnotationTools"),
+            ],
+            path: "Perf/OchiPerf",
+            swiftSettings: [.swiftLanguageMode(.v6)]
+        ),
     ]
 )

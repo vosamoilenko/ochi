@@ -22,6 +22,10 @@ DerivedData/
 *.trace
 *.log
 
+# Python
+__pycache__/
+*.pyc
+
 # Secrets / local env
 .env
 .env.*
