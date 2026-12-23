@@ -76,7 +76,9 @@ impl ClipStore {
                 content_hash TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_clips_updated_at ON clips(updated_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_clips_pinned_updated ON clips(pinned ASC, updated_at ASC);
             CREATE INDEX IF NOT EXISTS idx_clips_kind_updated ON clips(kind, updated_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_clips_kind_pinned_updated ON clips(kind ASC, pinned ASC, updated_at ASC);
             CREATE INDEX IF NOT EXISTS idx_clips_hash ON clips(content_hash);
             ",
         )?;

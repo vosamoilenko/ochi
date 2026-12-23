@@ -31,12 +31,11 @@ public final class CaptureStudio: NSObject, NSWindowDelegate, ObservableObject {
     let library = Library()
     var windows = [String: NSWindow]()
     var pins = [NSWindow]()
-    var tiles = [(UUID, FloatingPanel)]()
-    var timers = [UUID: Task<Void, Never>]()
     var nextCursor = CursorAppearance()
-    var hud: FloatingPanel?
+    var huds = [CGDirectDisplayID: FloatingPanel]()
     var draw: DrawOverlay?
-    public var recordingControlsFrame: CGRect? { hud?.frame }
+    public var recordingControlsFrames: [CGDirectDisplayID: CGRect] { huds.mapValues(\.frame) }
+    public var recordingControlsFrame: CGRect? { huds.values.first?.frame }
     public var isRecordingLive: Bool { recorder.phase == .live }
     var toastPanel: FloatingPanel?
     var sharing: NSSharingServicePicker?
@@ -44,10 +43,13 @@ public final class CaptureStudio: NSObject, NSWindowDelegate, ObservableObject {
     private var directorRun: ObjectIdentifier?
     private var registeredDigits = Set<Int>()
     private var windowObserver: NSObjectProtocol?
+    private var screenObserver: NSObjectProtocol?
     private let hotkeys: Hotkeys
     let openSettings: () -> Void
     let anchor: () -> NSView?
-    private let onRecording: (URL) -> Void
+    let onRecordingFinishing: (_ id: UUID, _ thumbnailPNG: Data?) -> Void
+    let onRecordingFailed: (_ id: UUID) -> Void
+    let onCapture: (_ url: URL, _ pendingID: UUID?, _ thumbnailPNG: Data?) -> Void
     private let onStatus: (_ recording: Bool, _ detail: String) -> Void
     var activeScreen: NSScreen? {
         NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
@@ -58,14 +60,18 @@ public final class CaptureStudio: NSObject, NSWindowDelegate, ObservableObject {
         hotkeys: Hotkeys,
         openSettings: @escaping () -> Void,
         anchor: @escaping () -> NSView?,
-        onRecording: @escaping (URL) -> Void,
+        onRecordingFinishing: @escaping (_ id: UUID, _ thumbnailPNG: Data?) -> Void = { _, _ in },
+        onRecordingFailed: @escaping (_ id: UUID) -> Void = { _ in },
+        onCapture: @escaping (_ url: URL, _ pendingID: UUID?, _ thumbnailPNG: Data?) -> Void,
         onStatus: @escaping (_ recording: Bool, _ detail: String) -> Void
     ) {
         Output.root = storage
         self.hotkeys = hotkeys
         self.openSettings = openSettings
         self.anchor = anchor
-        self.onRecording = onRecording
+        self.onRecordingFinishing = onRecordingFinishing
+        self.onRecordingFailed = onRecordingFailed
+        self.onCapture = onCapture
         self.onStatus = onStatus
         super.init()
     }
@@ -102,10 +108,14 @@ public final class CaptureStudio: NSObject, NSWindowDelegate, ObservableObject {
         let recorder = Recorder(
             onEvent: { [weak self] line in self?.toast(line) },
             onStateChange: { [weak self] _ in self?.updateHUD() })
-        recorder.onFile = { [weak self] url, detail, screen in
-            let item = RecentFile(url: url, description: detail)
-            if item.video { self?.onRecording(url) }
-            self?.ready(item, screen: screen)
+        recorder.onFinishing = { [weak self] id, thumb in
+            self?.onRecordingFinishing(id, thumb)
+        }
+        recorder.onFinishFailed = { [weak self] id in
+            self?.onRecordingFailed(id)
+        }
+        recorder.onFile = { [weak self] url, detail, screen, pendingID, thumb in
+            self?.deliverCapture(url, description: detail, screen: screen, pendingID: pendingID, thumbnailPNG: thumb)
         }
         recorder.onDemo = { [weak self] url in self?.editVideo(url) }
         recorder.onText = { [weak self] data in self?.readText(data: data) }
@@ -122,6 +132,14 @@ public final class CaptureStudio: NSObject, NSWindowDelegate, ObservableObject {
         ) { [weak self] note in
             guard let window = note.object as? StudioOwned, window.occlusionState.contains(.visible) else { return }
             MainActor.assumeIsolated { self?.recorder.refreshExclusion() }
+        }
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.recorder.isRecording else { return }
+                self.updateHUD()
+            }
         }
         let files =
             (try? FileManager.default.contentsOfDirectory(at: Output.staging, includingPropertiesForKeys: nil))
@@ -150,6 +168,8 @@ public final class CaptureStudio: NSObject, NSWindowDelegate, ObservableObject {
 
     public func shutdown() {
         windowObserver.map(NotificationCenter.default.removeObserver)
+        screenObserver.map(NotificationCenter.default.removeObserver)
+        screenObserver = nil
         picker.cancel()
         closeDraw()
         watcher.stop()
@@ -359,12 +379,12 @@ public final class CaptureStudio: NSObject, NSWindowDelegate, ObservableObject {
             return
         }
         let resolvedOptions = options ?? TakeOptions.shortcutDefaults(from: defaults)
-        let obscuring = tiles.map { $0.1 as NSWindow } + pins + [toastPanel].compactMap { $0 }
+        let obscuring = pins + [toastPanel].compactMap { $0 }
         let visible = obscuring.filter { $0.isVisible }
         visible.forEach { $0.orderOut(nil) }
         picker.pick(intent) { [weak self] region in
             guard let self else { return }
-            for w in visible where self.pins.contains(w) || self.tiles.contains(where: { $0.1 === w }) {
+            for w in visible where self.pins.contains(w) {
                 w.orderFrontRegardless()
             }
             guard let region else { return }
@@ -386,7 +406,6 @@ public final class CaptureStudio: NSObject, NSWindowDelegate, ObservableObject {
             return
         }
         if access() {
-            for tile in tiles { dismiss(tile.0) }
             pins.forEach { $0.orderOut(nil) }
             toastPanel?.orderOut(nil)
             let resolved = request ?? .shortcut(TakeOptions.shortcutDefaults(from: defaults))
@@ -403,7 +422,7 @@ public final class CaptureStudio: NSObject, NSWindowDelegate, ObservableObject {
         if panel.runModal() == .OK { shrink(urls: panel.urls) }
     }
 
-    func fit(_ file: URL) {
+    public func fit(_ file: URL) {
         let prompt = NSAlert()
         prompt.messageText = "Fit under a file size"
         prompt.informativeText = "Limit in MB. The original stays untouched."
@@ -423,12 +442,24 @@ public final class CaptureStudio: NSObject, NSWindowDelegate, ObservableObject {
             do {
                 let output = try await Output.fit(
                     file, bytes: Int64(mb * 1_000_000), into: file.deletingLastPathComponent(), preset: .current)
-                ready(RecentFile(url: output, description: Shrink.formatBytes(Shrink.fileSize(output))))
+                deliverCapture(output, description: Shrink.formatBytes(Shrink.fileSize(output)))
             } catch { toast(error.localizedDescription) }
         }
     }
 
-    func editVideo(_ url: URL) {
+    public func editVideo(_ url: URL) {
         show("Edit • " + url.lastPathComponent, .init(width: 900, height: 620), VideoEdit(app: self, url: url))
+    }
+
+    func deliverCapture(
+        _ url: URL,
+        description: String,
+        screen: NSScreen? = nil,
+        pendingID: UUID? = nil,
+        thumbnailPNG: Data? = nil
+    ) {
+        let item = RecentFile(url: url, description: description)
+        onCapture(url, pendingID, thumbnailPNG)
+        ready(item, screen: screen)
     }
 }

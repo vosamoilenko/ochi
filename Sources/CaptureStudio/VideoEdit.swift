@@ -272,22 +272,33 @@ struct VideoEdit: View {
                 let draft = try await Movie.trim(
                     url, from: start, to: end, mute: mute, composition: player.currentItem?.videoComposition)
                 var output = draft
-                let encoded = Movie.temp()
-                if Shrink.findFFmpeg() != nil {
-                    do {
-                        try await Task.detached { try Shrink.video(draft, to: encoded, preset: size) }.value
-                        output = encoded
-                        try? FileManager.default.removeItem(at: draft)
-                    } catch {
-                        app.recover(draft)
-                        throw error
+                let needsReencode: Bool = {
+                    if player.currentItem?.videoComposition != nil { return true }
+                    if let dim = Shrink.videoPixelSize(draft), Int(max(dim.width, dim.height)) > size.maxLongSide {
+                        return true
                     }
-                } else {
-                    app.toast("ffmpeg unavailable. Exported at source resolution.")
+                    let trimmedSec = max(1.0, end - start)
+                    let budgetBytes = Int64(Double(size.videoKbps) * 125.0 * trimmedSec * 1.6) + 256_000
+                    return Shrink.fileSize(draft) > budgetBytes
+                }()
+                if needsReencode {
+                    let encoded = Movie.temp()
+                    if Shrink.findFFmpeg() != nil {
+                        do {
+                            try await Task.detached { try Shrink.video(draft, to: encoded, preset: size) }.value
+                            output = encoded
+                            try? FileManager.default.removeItem(at: draft)
+                        } catch {
+                            app.recover(draft)
+                            throw error
+                        }
+                    } else {
+                        app.toast("ffmpeg unavailable. Exported at source resolution.")
+                    }
                 }
                 do {
                     let file = try Output.publish(output, to: target, tag: size.id)
-                    app.ready(RecentFile(url: file, description: Shrink.formatBytes(Shrink.fileSize(file))))
+                    app.deliverCapture(file, description: Shrink.formatBytes(Shrink.fileSize(file)))
                     notice = "Saved \(file.lastPathComponent)"
                 } catch {
                     app.recover(output)

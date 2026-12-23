@@ -100,6 +100,10 @@ struct NotchGeometry: Equatable, Sendable {
 }
 
 extension NSScreen {
+    var displayID: CGDirectDisplayID {
+        (deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
+    }
+
     static var underPointer: NSScreen? {
         let location = NSEvent.mouseLocation
         return screens.first { $0.frame.contains(location) } ?? main

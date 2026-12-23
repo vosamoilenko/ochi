@@ -120,8 +120,11 @@ public enum Movie {
         async throws -> URL
     {
         let asset = AVURLAsset(url: url)
+        let presetName = (composition == nil && !mute)
+            ? AVAssetExportPresetPassthrough
+            : AVAssetExportPresetHighestQuality
         guard from >= 0, to > from,
-            let exporter = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetHighestQuality)
+            let exporter = AVAssetExportSession(asset: asset, presetName: presetName)
         else { throw ShrinkError.unreadable(url) }
         exporter.timeRange = .init(
             start: .init(seconds: from, preferredTimescale: 600), end: .init(seconds: to, preferredTimescale: 600))

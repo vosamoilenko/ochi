@@ -28,6 +28,9 @@ enum Thumbnailer {
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: maxPixel, height: maxPixel)
+        // Keyframe-snapped decode is orders of magnitude faster on long H.264 recordings.
+        generator.requestedTimeToleranceBefore = .positiveInfinity
+        generator.requestedTimeToleranceAfter = .positiveInfinity
         let moment = CMTime(seconds: min(1, duration.seconds / 2), preferredTimescale: 600)
         guard let frame = try? await generator.image(at: moment).image else { return nil }
         return pngData(from: frame)

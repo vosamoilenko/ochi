@@ -1,4 +1,5 @@
 import AppKit
+import CaptureCore
 import SwiftUI
 
 struct FileClipType: ClipType {
@@ -104,6 +105,11 @@ enum FileReading: String, CaseIterable, Sendable {
 extension Clip {
     var fileURL: URL? {
         filePaths?.first.map { URL(fileURLWithPath: $0) }
+    }
+
+    var isVideoFile: Bool {
+        guard kind == .file, let url = fileURL else { return false }
+        return Shrink.isVideo(url)
     }
 }
 

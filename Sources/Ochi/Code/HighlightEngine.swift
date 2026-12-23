@@ -17,6 +17,7 @@ actor HighlightEngine {
     private var context: JSContext?
     private var hljs: JSValue?
     private var didLoad = false
+    private var registeredLanguages: [String: Bool] = [:]
 
     func detect(_ source: String) -> CodeDetection? {
         PerfProbe.shared.measure("highlight.detect") {
@@ -110,95 +111,207 @@ actor HighlightEngine {
 
     /// `hljs.highlight` throws on an unknown grammar rather than falling back.
     private func isRegistered(_ language: String, in hljs: JSValue) -> Bool {
-        guard let result = hljs.invokeMethod("getLanguage", withArguments: [language])
-        else { return false }
-        return !result.isUndefined && !result.isNull
+        if let cached = registeredLanguages[language] { return cached }
+        guard let result = hljs.invokeMethod("getLanguage", withArguments: [language]) else {
+            registeredLanguages[language] = false
+            return false
+        }
+        let ok = !result.isUndefined && !result.isNull
+        registeredLanguages[language] = ok
+        return ok
     }
 
     // MARK: - HTML → spans
 
     static func spans(fromHighlightedHTML html: String) -> [CodeSpan] {
-        var spans: [CodeSpan] = []
-        var stack: [CodeScope] = []
-        var buffer = ""
-        var index = html.startIndex
+        var copy = html
+        return copy.withUTF8 { buf in
+            let count = buf.count
+            guard count > 0 else { return [] }
 
-        func flush() {
-            guard !buffer.isEmpty else { return }
-            let scope = stack.last ?? .plain
-            if var last = spans.last, last.scope == scope {
-                last.text += buffer
-                spans[spans.count - 1] = last
-            } else {
-                spans.append(CodeSpan(text: buffer, scope: scope))
-            }
-            buffer = ""
-        }
+            var spans: [CodeSpan] = []
+            spans.reserveCapacity(min(2048, max(8, count / 24)))
+            var stack: [CodeScope] = []
+            stack.reserveCapacity(8)
+            var bytes: [UInt8] = []
+            bytes.reserveCapacity(256)
 
-        while index < html.endIndex {
-            let character = html[index]
-            if character == "<" {
-                guard let close = html[index...].firstIndex(of: ">") else {
-                    buffer.append(contentsOf: html[index...])
-                    break
-                }
-                let tag = String(html[html.index(after: index)..<close])
-                flush()
-                if tag.hasPrefix("/") {
-                    if !stack.isEmpty { stack.removeLast() }
-                } else {
-                    stack.append(scope(fromTag: tag))
-                }
-                index = html.index(after: close)
-            } else if character == "&" {
-                if let (decoded, next) = entity(in: html, from: index) {
-                    buffer.append(decoded)
-                    index = next
-                } else {
-                    buffer.append(character)
-                    index = html.index(after: index)
-                }
-            } else {
-                buffer.append(character)
-                index = html.index(after: index)
+            var i = 0
+            var runStart = 0
+
+            @inline(__always)
+            func appendSlice(_ from: Int, to: Int) {
+                guard from < to else { return }
+                bytes.append(contentsOf: buf[from..<to])
             }
+
+            @inline(__always)
+            func flush() {
+                guard !bytes.isEmpty else { return }
+                let text = String(decoding: bytes, as: UTF8.self)
+                let scope = stack.last ?? .plain
+                if !spans.isEmpty, spans[spans.count - 1].scope == scope {
+                    spans[spans.count - 1].text.append(text)
+                } else {
+                    spans.append(CodeSpan(text: text, scope: scope))
+                }
+                bytes.removeAll(keepingCapacity: true)
+            }
+
+            while i < count {
+                let b = buf[i]
+                if b == 0x3C { // '<'
+                    appendSlice(runStart, to: i)
+                    var close = i &+ 1
+                    while close < count, buf[close] != 0x3E { // '>'
+                        close &+= 1
+                    }
+                    guard close < count else {
+                        appendSlice(i, to: count)
+                        i = count
+                        runStart = count
+                        break
+                    }
+                    let tagStart = i &+ 1
+                    flush()
+                    if tagStart < close, buf[tagStart] == 0x2F { // '/'
+                        if !stack.isEmpty { stack.removeLast() }
+                    } else {
+                        stack.append(scope(fromTagUTF8: buf, start: tagStart, end: close))
+                    }
+                    i = close &+ 1
+                    runStart = i
+                } else if b == 0x26 { // '&'
+                    appendSlice(runStart, to: i)
+                    if let (scalar, next) = entity(inUTF8: buf, from: i, count: count) {
+                        for u in scalar.utf8 { bytes.append(u) }
+                        i = next
+                    } else {
+                        bytes.append(0x26)
+                        i &+= 1
+                    }
+                    runStart = i
+                } else {
+                    i &+= 1
+                }
+            }
+            appendSlice(runStart, to: i)
+            flush()
+            return spans
         }
-        flush()
-        return spans
     }
 
-    private static func scope(fromTag tag: String) -> CodeScope {
-        guard let range = tag.range(of: #"class="([^"]*)""#, options: .regularExpression)
-        else { return .plain }
-        let classes = tag[range].dropFirst(7).dropLast()
-        for name in classes.split(separator: " ") where name.hasPrefix("hljs-") {
-            let scope = CodeScope.named(String(name.dropFirst(5)))
-            if scope != .plain { return scope }
+    private static func scope(fromTagUTF8 buf: UnsafeBufferPointer<UInt8>, start: Int, end: Int) -> CodeScope {
+        // Locate `class="` inside buf[start..<end].
+        let prefixLen = 7 // c l a s s = "
+        guard end - start >= prefixLen else { return .plain }
+        var p = start
+        let limit = end - prefixLen
+        var classValueStart = -1
+        while p <= limit {
+            if buf[p] == 0x63 // 'c'
+                && buf[p &+ 1] == 0x6C // 'l'
+                && buf[p &+ 2] == 0x61 // 'a'
+                && buf[p &+ 3] == 0x73 // 's'
+                && buf[p &+ 4] == 0x73 // 's'
+                && buf[p &+ 5] == 0x3D // '='
+                && buf[p &+ 6] == 0x22 // '"'
+            {
+                classValueStart = p &+ prefixLen
+                break
+            }
+            p &+= 1
+        }
+        guard classValueStart >= 0 else { return .plain }
+
+        var closeQuote = classValueStart
+        while closeQuote < end, buf[closeQuote] != 0x22 { // '"'
+            closeQuote &+= 1
+        }
+        guard closeQuote < end else { return .plain }
+
+        var cursor = classValueStart
+        while cursor < closeQuote {
+            while cursor < closeQuote, buf[cursor] == 0x20 { cursor &+= 1 }
+            let wordStart = cursor
+            while cursor < closeQuote, buf[cursor] != 0x20 { cursor &+= 1 }
+            // Check for `hljs-` prefix (5 bytes).
+            if cursor - wordStart > 5
+                && buf[wordStart] == 0x68 // 'h'
+                && buf[wordStart &+ 1] == 0x6C // 'l'
+                && buf[wordStart &+ 2] == 0x6A // 'j'
+                && buf[wordStart &+ 3] == 0x73 // 's'
+                && buf[wordStart &+ 4] == 0x2D // '-'
+            {
+                let scope = CodeScope.named(utf8: buf, start: wordStart &+ 5, end: cursor)
+                if scope != .plain { return scope }
+            }
         }
         return .plain
     }
 
-    private static func entity(in html: String, from start: String.Index) -> (Character, String.Index)? {
-        let horizon = html.index(start, offsetBy: 12, limitedBy: html.endIndex) ?? html.endIndex
-        guard let semicolon = html[start..<horizon].firstIndex(of: ";") else { return nil }
-        let name = String(html[html.index(after: start)..<semicolon])
-        let next = html.index(after: semicolon)
-
-        switch name {
-        case "amp": return ("&", next)
-        case "lt": return ("<", next)
-        case "gt": return (">", next)
-        case "quot": return ("\"", next)
-        case "apos": return ("'", next)
-        case "nbsp": return (" ", next)
-        default: break
+    private static func entity(
+        inUTF8 buf: UnsafeBufferPointer<UInt8>,
+        from start: Int,
+        count: Int
+    ) -> (Unicode.Scalar, Int)? {
+        let horizon = min(start &+ 12, count)
+        var semi = start &+ 1
+        while semi < horizon, buf[semi] != 0x3B { // ';'
+            semi &+= 1
         }
-        guard name.hasPrefix("#") else { return nil }
-        let digits = name.dropFirst()
-        let value = digits.hasPrefix("x") || digits.hasPrefix("X")
-            ? UInt32(digits.dropFirst(), radix: 16)
-            : UInt32(digits)
-        guard let value, let scalar = Unicode.Scalar(value) else { return nil }
-        return (Character(scalar), next)
+        guard semi < horizon else { return nil }
+        let nameStart = start &+ 1
+        let len = semi - nameStart
+        guard len > 0 else { return nil }
+        let next = semi &+ 1
+
+        switch len {
+        case 2:
+            if buf[nameStart] == 0x6C && buf[nameStart &+ 1] == 0x74 { return ("<", next) } // lt
+            if buf[nameStart] == 0x67 && buf[nameStart &+ 1] == 0x74 { return (">", next) } // gt
+        case 3:
+            if buf[nameStart] == 0x61 && buf[nameStart &+ 1] == 0x6D && buf[nameStart &+ 2] == 0x70 {
+                return ("&", next) // amp
+            }
+        case 4:
+            let b0 = buf[nameStart], b1 = buf[nameStart &+ 1], b2 = buf[nameStart &+ 2], b3 = buf[nameStart &+ 3]
+            if b0 == 0x71 && b1 == 0x75 && b2 == 0x6F && b3 == 0x74 { return ("\"", next) } // quot
+            if b0 == 0x61 && b1 == 0x70 && b2 == 0x6F && b3 == 0x73 { return ("'", next) } // apos
+            if b0 == 0x6E && b1 == 0x62 && b2 == 0x73 && b3 == 0x70 { return (" ", next) } // nbsp
+        default:
+            break
+        }
+
+        guard buf[nameStart] == 0x23, len >= 2 else { return nil } // '#'
+        var pos = nameStart &+ 1
+        let isHex = buf[pos] == 0x78 || buf[pos] == 0x58 // 'x' / 'X'
+        if isHex { pos &+= 1 }
+        guard pos < semi else { return nil }
+
+        var value: UInt32 = 0
+        if isHex {
+            while pos < semi {
+                let c = buf[pos]
+                let digit: UInt32
+                if c >= 0x30 && c <= 0x39 { digit = UInt32(c - 0x30) }
+                else if c >= 0x61 && c <= 0x66 { digit = UInt32(c - 0x61 + 10) }
+                else if c >= 0x41 && c <= 0x46 { digit = UInt32(c - 0x41 + 10) }
+                else { return nil }
+                value = value &* 16 &+ digit
+                if value > 0x10FFFF { return nil }
+                pos &+= 1
+            }
+        } else {
+            while pos < semi {
+                let c = buf[pos]
+                guard c >= 0x30 && c <= 0x39 else { return nil }
+                value = value &* 10 &+ UInt32(c - 0x30)
+                if value > 0x10FFFF { return nil }
+                pos &+= 1
+            }
+        }
+        guard let scalar = Unicode.Scalar(value) else { return nil }
+        return (scalar, next)
     }
 }

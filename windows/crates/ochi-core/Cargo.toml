@@ -1,6 +1,6 @@
 [package]
 name = "ochi-core"
-version = "0.2.1"
+version = "0.2.3"
 edition = "2021"
 description = "Cross-platform core logic for Ochi on Windows: clip store, classifier, modifier gestures, eyes animation, input overlay, and media shrinking"
 

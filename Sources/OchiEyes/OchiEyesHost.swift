@@ -9,11 +9,18 @@ public struct SurfaceState: Equatable, Sendable {
     }
 
     public var panel: Bool
+    public var panelDisplayID: CGDirectDisplayID?
     public var pill: Bool
     public var recording: Recording
 
-    public init(panel: Bool = false, pill: Bool = false, recording: Recording = .idle) {
+    public init(
+        panel: Bool = false,
+        panelDisplayID: CGDirectDisplayID? = nil,
+        pill: Bool = false,
+        recording: Recording = .idle
+    ) {
         self.panel = panel
+        self.panelDisplayID = panelDisplayID
         self.pill = pill
         self.recording = recording
     }
@@ -83,7 +90,8 @@ public final class OchiEyesHost {
     private var surface = SurfaceState()
     private var moveMonitors: [Any] = []
     private var screenObserver: NSObjectProtocol?
-    private var currentScreen: NSScreen?
+    private var pointerScreen: NSScreen?
+    private var screenGeometries: [CGDirectDisplayID: NotchGeometry] = [:]
     private var isRunning = false
 
     public init(appearance: EyesAppearance = EyesAppearance()) {
@@ -111,7 +119,7 @@ public final class OchiEyesHost {
     public func start() {
         guard !isRunning else { return }
         isRunning = true
-        rebuildForScreen(NSScreen.underPointer)
+        rebuildForAllScreens()
 
         let handler: @Sendable (NSEvent) -> Void = { [weak self] _ in
             MainActor.assumeIsolated { self?.pointerMoved(to: NSEvent.mouseLocation) }
@@ -130,7 +138,7 @@ public final class OchiEyesHost {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.rebuildForScreen(NSScreen.underPointer) }
+            MainActor.assumeIsolated { self?.rebuildForAllScreens() }
         }
     }
 
@@ -140,7 +148,9 @@ public final class OchiEyesHost {
         moveMonitors = []
         if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
         screenObserver = nil
-        eyes.reframe(for: nil, screen: nil)
+        pointerScreen = nil
+        screenGeometries = [:]
+        eyes.reframe(for: [])
     }
 
     public func updateSurface(_ next: SurfaceState) {
@@ -148,7 +158,7 @@ public final class OchiEyesHost {
         guard next != old else { return }
         surface = next
         // Update visibility before reactions so a beat landing as a surface hides isn't dropped.
-        eyes.panelExpanded(next.panel)
+        eyes.panelExpanded(next.panel, on: next.panelDisplayID)
         eyes.pillVisible(next.pill)
         appChannel.recordingChanged(from: old.recording, to: next.recording)
     }
@@ -156,25 +166,36 @@ public final class OchiEyesHost {
     // MARK: Private
 
     private func pointerMoved(to location: CGPoint) {
-        if !surface.panel,
-            let screen = screenContaining(location),
-            screen !== currentScreen
-        {
-            rebuildForScreen(screen)
+        if let screen = screenContaining(location), screen !== pointerScreen {
+            updatePointerField(for: screen)
         }
         pointerChannel.pointerMoved(to: location)
     }
 
     private func screenContaining(_ location: CGPoint) -> NSScreen? {
-        if let currentScreen, currentScreen.frame.contains(location) { return currentScreen }
+        if let pointerScreen, pointerScreen.frame.contains(location) { return pointerScreen }
         return NSScreen.screens.first { $0.frame.contains(location) }
     }
 
-    private func rebuildForScreen(_ screen: NSScreen?) {
-        guard let screen else { return }
-        let geometry = NotchGeometry.resolve(for: screen, metrics: metrics)
-        currentScreen = screen
-        eyes.reframe(for: geometry, screen: screen)
+    private func rebuildForAllScreens() {
+        let screens = NSScreen.screens
+        let resolved: [(geometry: NotchGeometry, screen: NSScreen)] = screens.map { screen in
+            (NotchGeometry.resolve(for: screen, metrics: metrics), screen)
+        }
+        screenGeometries = Dictionary(
+            resolved.map { ($0.screen.eyesDisplayID, $0.geometry) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        eyes.reframe(for: resolved)
+        if let active = NSScreen.underPointer ?? screens.first {
+            updatePointerField(for: active)
+        }
+    }
+
+    private func updatePointerField(for screen: NSScreen) {
+        let geometry = screenGeometries[screen.eyesDisplayID]
+            ?? NotchGeometry.resolve(for: screen, metrics: metrics)
+        pointerScreen = screen
         pointerChannel.notch = geometry.notchRect
         pointerChannel.field = screen.frame
         pointerChannel.reset()

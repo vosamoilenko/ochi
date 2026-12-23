@@ -5,13 +5,36 @@ import Observation
 @MainActor
 @Observable
 final class ThumbnailCache {
+    static let defaultMaxEntries = 128
+    static let defaultMaxBytes = 32 * 1_048_576
+
     private let blobs: BlobStore?
+    private let maxEntries: Int
+    private let maxBytes: Int
+
     private var images: [String: NSImage] = [:]
+    @ObservationIgnored private var imageBytes: [String: Int] = [:]
+    @ObservationIgnored private var totalImageBytes = 0
+    @ObservationIgnored private var lruOrder: [String] = []
+    @ObservationIgnored private var aspects: [String: CGFloat] = [:]
     private var failed: Set<String> = []
 
-    init(blobs: BlobStore?) {
-        self.blobs = blobs
+    convenience init(blobs: BlobStore?) {
+        self.init(blobs: blobs, maxEntries: Self.defaultMaxEntries, maxBytes: Self.defaultMaxBytes)
     }
+
+    init(
+        blobs: BlobStore?,
+        maxEntries: Int,
+        maxBytes: Int = ThumbnailCache.defaultMaxBytes
+    ) {
+        self.blobs = blobs
+        self.maxEntries = max(1, maxEntries)
+        self.maxBytes = max(1, maxBytes)
+    }
+
+    var cachedCount: Int { images.count }
+    var cachedByteCount: Int { totalImageBytes }
 
     private var annotated: [String: NSImage] = [:]
 
@@ -33,6 +56,7 @@ final class ThumbnailCache {
         }
         guard let image = Self.thumbnail(from: data) else { return }
         annotated[name] = image
+        recordAspect(for: name, image: image)
         annotatedRevisions[name, default: 0] += 1
     }
 
@@ -48,11 +72,19 @@ final class ThumbnailCache {
         return NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
     }
 
-    func cached(_ name: String) -> NSImage? { annotated[name] ?? images[name] }
+    func cached(_ name: String) -> NSImage? {
+        if let hit = annotated[name] { return hit }
+        guard let hit = images[name] else { return nil }
+        touchLRU(name)
+        return hit
+    }
 
     func aspect(_ name: String) -> CGFloat? {
+        if let known = aspects[name] { return known }
         guard let size = images[name]?.size, size.height > 0, size.width > 0 else { return nil }
-        return size.width / size.height
+        let ratio = size.width / size.height
+        aspects[name] = ratio
+        return ratio
     }
 
     // MARK: Lifecycle
@@ -60,6 +92,10 @@ final class ThumbnailCache {
     /// `liveBlobFilenames` must include link banner and favicon names: both are drawn from this cache.
     func prune(keeping liveBlobFilenames: Set<String>) {
         images = images.filter { liveBlobFilenames.contains($0.key) }
+        imageBytes = imageBytes.filter { liveBlobFilenames.contains($0.key) }
+        totalImageBytes = imageBytes.values.reduce(0, +)
+        lruOrder.removeAll { !liveBlobFilenames.contains($0) }
+        aspects = aspects.filter { liveBlobFilenames.contains($0.key) }
         failed = failed.filter(liveBlobFilenames.contains)
         annotated = annotated.filter { liveBlobFilenames.contains($0.key) }
         annotatedRevisions = annotatedRevisions.filter { liveBlobFilenames.contains($0.key) }
@@ -67,21 +103,78 @@ final class ThumbnailCache {
 
     func removeAll() {
         images = [:]
+        imageBytes = [:]
+        totalImageBytes = 0
+        lruOrder = []
+        aspects = [:]
         failed = []
         annotated = [:]
         annotatedRevisions = [:]
     }
 
     func load(_ name: String) async -> NSImage? {
-        if let hit = annotated[name] ?? images[name] { return hit }
+        if let hit = cached(name) { return hit }
         guard !failed.contains(name), let blobs else { return nil }
 
         guard let data = await blobs.thumbnailData(name), let image = NSImage(data: data) else {
             failed.insert(name)
             return nil
         }
-        images[name] = image
+        storeImage(image, for: name, fallbackBytes: data.count)
         return image
+    }
+
+    // MARK: Bounded LRU
+
+    private func storeImage(_ image: NSImage, for name: String, fallbackBytes: Int) {
+        if let oldBytes = imageBytes.removeValue(forKey: name) {
+            totalImageBytes = max(0, totalImageBytes - oldBytes)
+        }
+        let cost = Self.estimatedBitmapBytes(of: image, fallback: fallbackBytes)
+        images[name] = image
+        imageBytes[name] = cost
+        totalImageBytes += cost
+        recordAspect(for: name, image: image)
+        touchLRU(name)
+        evictIfNeeded(protecting: name)
+    }
+
+    private func touchLRU(_ name: String) {
+        if lruOrder.last == name { return }
+        if let idx = lruOrder.firstIndex(of: name) {
+            lruOrder.remove(at: idx)
+        }
+        lruOrder.append(name)
+    }
+
+    private func evictIfNeeded(protecting current: String) {
+        while (images.count > maxEntries || totalImageBytes > maxBytes), lruOrder.count > 1 {
+            let victim = lruOrder.removeFirst()
+            if victim == current {
+                lruOrder.append(victim)
+                break
+            }
+            images.removeValue(forKey: victim)
+            if let cost = imageBytes.removeValue(forKey: victim) {
+                totalImageBytes = max(0, totalImageBytes - cost)
+            }
+        }
+    }
+
+    private func recordAspect(for name: String, image: NSImage) {
+        let size = image.size
+        if size.height > 0, size.width > 0 {
+            aspects[name] = size.width / size.height
+        }
+    }
+
+    private static func estimatedBitmapBytes(of image: NSImage, fallback: Int) -> Int {
+        if let rep = image.representations.first, rep.pixelsWide > 0, rep.pixelsHigh > 0 {
+            return rep.pixelsWide * rep.pixelsHigh * 4
+        }
+        let w = Int(image.size.width.rounded())
+        let h = Int(image.size.height.rounded())
+        return max(fallback, max(1, w) * max(1, h) * 4)
     }
 }
 
