@@ -69,8 +69,9 @@ enum NClipCommands {
             let needed = offset + clamped
 
             let needle = Clip.SearchNeedle(query)
-            let ordered = model.clips.sorted { $0.createdAt > $1.createdAt }
+            let ordered = orderedNewestFirst(model.clips)
             var literal: [WireClip] = []
+            literal.reserveCapacity(min(needed, 64))
             var literalIDs = Set<UUID>()
             for (idx, clip) in ordered.enumerated() {
                 guard matchesFilter(clip, filter) else { continue }
@@ -80,7 +81,7 @@ enum NClipCommands {
                 if literal.count >= needed { break }
             }
 
-            guard needle != nil, literal.count < needed else {
+            guard needle != nil, !hits.isEmpty, literal.count < needed else {
                 return .clips(Array(literal.dropFirst(offset).prefix(clamped)))
             }
 
@@ -189,6 +190,19 @@ enum NClipCommands {
         return true
     }
 
+    private static func orderedNewestFirst(_ clips: [Clip]) -> [Clip] {
+        guard clips.count > 1 else { return clips }
+        var prev = clips[0].createdAt
+        for i in 1..<clips.count {
+            let cur = clips[i].createdAt
+            if cur > prev {
+                return clips.sorted { $0.createdAt > $1.createdAt }
+            }
+            prev = cur
+        }
+        return clips
+    }
+
     /// Reads `model.clips`, not `visibleClips`, which is narrowed by the panel's filter and search.
     /// Numbered before filtering: `get`, `paste` and `rm` take a position in the whole history, not in the matches.
     static func wireClips(
@@ -200,13 +214,20 @@ enum NClipCommands {
         let clamped = max(0, min(limit, maxLimit))
         guard clamped > 0 else { return [] }
         let offset = max(0, filter?.offset ?? 0)
-        return clips
-            .sorted { $0.createdAt > $1.createdAt }
-            .enumerated()
-            .filter { matchesFilter($0.element, filter) && matches($0.element) }
-            .dropFirst(offset)
-            .prefix(clamped)
-            .map { wireClip($0.element, index: $0.offset + 1) }
+        let ordered = orderedNewestFirst(clips)
+        var out: [WireClip] = []
+        out.reserveCapacity(min(clamped, ordered.count))
+        var skipped = 0
+        for (idx, clip) in ordered.enumerated() {
+            guard matchesFilter(clip, filter) && matches(clip) else { continue }
+            if skipped < offset {
+                skipped &+= 1
+                continue
+            }
+            out.append(wireClip(clip, index: idx + 1))
+            if out.count >= clamped { break }
+        }
+        return out
     }
 
     static func wireClip(_ clip: Clip, index: Int) -> WireClip {
@@ -224,7 +245,7 @@ enum NClipCommands {
     }
 
     static func clip(at index: Int, in model: AppModel) -> Clip? {
-        let ordered = model.clips.sorted { $0.createdAt > $1.createdAt }
+        let ordered = orderedNewestFirst(model.clips)
         guard index >= 1, index <= ordered.count else { return nil }
         return ordered[index - 1]
     }

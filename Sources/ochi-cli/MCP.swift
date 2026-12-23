@@ -157,7 +157,7 @@ struct MCPServer {
                     [
                         "id": $0.id,
                         "kind": $0.kind,
-                        "copied": $0.createdAt.formatted(.iso8601),
+                        "copied": WireCoding.formatISO8601($0.createdAt),
                         "from": $0.sourceBundleID,
                         "preview": Redaction.mask($0.preview)
                     ]

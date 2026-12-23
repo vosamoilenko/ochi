@@ -1,6 +1,7 @@
 use crate::models::CapturePreset;
 use image::imageops::FilterType;
 use image::GenericImageView;
+use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
@@ -32,7 +33,7 @@ pub fn shrink_image(
     let max_side = preset.max_long_side();
 
     let resized = if w.max(h) > max_side {
-        img.resize(max_side, max_side, FilterType::Lanczos3)
+        img.resize(max_side, max_side, FilterType::Triangle)
     } else {
         img
     };
@@ -49,9 +50,12 @@ pub fn shrink_image(
 
     match ext.as_str() {
         "jpg" | "jpeg" => {
-            let mut out = std::fs::File::create(dest)?;
-            let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 82);
-            enc.encode_image(&resized.to_rgb8())?;
+            let out = BufWriter::with_capacity(64 * 1024, std::fs::File::create(dest)?);
+            let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(out, 82);
+            match &resized {
+                image::DynamicImage::ImageRgb8(rgb) => enc.encode_image(rgb)?,
+                _ => enc.encode_image(&resized.to_rgb8())?,
+            }
         }
         _ => {
             resized.save(dest)?;

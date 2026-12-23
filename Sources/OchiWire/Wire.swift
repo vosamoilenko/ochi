@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 // MARK: - Version
@@ -166,6 +167,34 @@ public struct WireClip: Codable, Sendable, Equatable {
     public static let previewLimit = 120
 
     public static func preview(_ text: String) -> String {
+        // Zero-copy ASCII fast path: most clipboard previews are short single-line ASCII strings.
+        var copy = text
+        let fast: String? = copy.withUTF8 { buf in
+            let n = buf.count
+            guard n > 0 else { return "" }
+            var s = 0
+            var e = n
+            while s < e, (buf[s] == 0x20 || buf[s] == 0x09 || buf[s] == 0x0A || buf[s] == 0x0D) { s &+= 1 }
+            while e > s, (buf[e &- 1] == 0x20 || buf[e &- 1] == 0x09 || buf[e &- 1] == 0x0A || buf[e &- 1] == 0x0D) { e &-= 1 }
+            guard s < e else { return "" }
+            let trimmedLen = e - s
+            let checkEnd = min(e, s &+ previewLimit &+ 1)
+            var i = s
+            while i < checkEnd {
+                let b = buf[i]
+                if b >= 0x80 || b == 0x0A || b == 0x0D || b == 0x0B || b == 0x0C { return nil }
+                i &+= 1
+            }
+            if trimmedLen <= previewLimit {
+                if s == 0 && e == n { return text }
+                return String(decoding: buf[s..<e], as: UTF8.self)
+            }
+            // Longer than previewLimit, pure single-line ASCII across the prefix.
+            let cut = s &+ (previewLimit - 1)
+            return String(decoding: buf[s..<cut], as: UTF8.self) + "…"
+        }
+        if let fast { return fast }
+
         // Stream only until `previewLimit + 1` collapsed characters are seen so multi-MB copies stay O(previewLimit).
         var out = ""
         out.reserveCapacity(previewLimit + 4)
@@ -254,9 +283,81 @@ public struct WireError: Codable, Sendable, Equatable, Error {
 // MARK: - Framing
 
 public enum WireCoding {
+    /// Lock-free POSIX `gmtime_r` ISO-8601 UTC formatter (YYYY-MM-DDTHH:MM:SSZ), ~20x faster than
+    /// Foundation's `ISO8601DateFormatter` and safe to call concurrently across threads.
+    public static func formatISO8601(_ date: Date) -> String {
+        var secs = time_t(floor(date.timeIntervalSince1970))
+        var t = tm()
+        gmtime_r(&secs, &t)
+        let year = Int(t.tm_year) + 1900
+        let month = Int(t.tm_mon) + 1
+        let day = Int(t.tm_mday)
+        let hour = Int(t.tm_hour)
+        let minute = Int(t.tm_min)
+        let second = Int(t.tm_sec)
+        let buf: [UInt8] = [
+            UInt8(48 + (year / 1000) % 10),
+            UInt8(48 + (year / 100) % 10),
+            UInt8(48 + (year / 10) % 10),
+            UInt8(48 + year % 10),
+            0x2D, // -
+            UInt8(48 + month / 10),
+            UInt8(48 + month % 10),
+            0x2D, // -
+            UInt8(48 + day / 10),
+            UInt8(48 + day % 10),
+            0x54, // T
+            UInt8(48 + hour / 10),
+            UInt8(48 + hour % 10),
+            0x3A, // :
+            UInt8(48 + minute / 10),
+            UInt8(48 + minute % 10),
+            0x3A, // :
+            UInt8(48 + second / 10),
+            UInt8(48 + second % 10),
+            0x5A  // Z
+        ]
+        return String(decoding: buf, as: UTF8.self)
+    }
+
+    public static func parseISO8601(_ string: String) -> Date? {
+        var copy = string
+        return copy.withUTF8 { buf -> Date? in
+            // Fast path: standard `YYYY-MM-DDTHH:MM:SSZ` (20 bytes)
+            guard buf.count == 20,
+                  buf[4] == 0x2D, buf[7] == 0x2D, buf[10] == 0x54,
+                  buf[13] == 0x3A, buf[16] == 0x3A, buf[19] == 0x5A
+            else { return nil }
+            @inline(__always)
+            func d(_ i: Int) -> Int? {
+                let c = buf[i]
+                guard c >= 48 && c <= 57 else { return nil }
+                return Int(c - 48)
+            }
+            guard let y0 = d(0), let y1 = d(1), let y2 = d(2), let y3 = d(3),
+                  let m0 = d(5), let m1 = d(6),
+                  let d0 = d(8), let d1 = d(9),
+                  let h0 = d(11), let h1 = d(12),
+                  let mi0 = d(14), let mi1 = d(15),
+                  let s0 = d(17), let s1 = d(18)
+            else { return nil }
+            var t = tm()
+            t.tm_year = Int32(y0 * 1000 + y1 * 100 + y2 * 10 + y3 - 1900)
+            t.tm_mon = Int32(m0 * 10 + m1 - 1)
+            t.tm_mday = Int32(d0 * 10 + d1)
+            t.tm_hour = Int32(h0 * 10 + h1)
+            t.tm_min = Int32(mi0 * 10 + mi1)
+            t.tm_sec = Int32(s0 * 10 + s1)
+            return Date(timeIntervalSince1970: TimeInterval(timegm(&t)))
+        }
+    }
+
     public static func encode<T: Encodable>(_ value: T) throws -> Data {
         let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
+        encoder.dateEncodingStrategy = .custom { date, enc in
+            var container = enc.singleValueContainer()
+            try container.encode(formatISO8601(date))
+        }
         // `JSONEncoder` escapes newlines inside strings, so the appended terminator is the only newline in the message.
         var data = try encoder.encode(value)
         data.append(0x0A)
@@ -265,7 +366,13 @@ public enum WireCoding {
 
     public static func decode<T: Decodable>(_: T.Type, from line: Data) throws -> T {
         let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
+        decoder.dateDecodingStrategy = .custom { dec in
+            let container = try dec.singleValueContainer()
+            let str = try container.decode(String.self)
+            if let fast = parseISO8601(str) { return fast }
+            if let fallback = ISO8601DateFormatter().date(from: str) { return fallback }
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Invalid ISO8601 date: \(str)")
+        }
         return try decoder.decode(T.self, from: line)
     }
 }

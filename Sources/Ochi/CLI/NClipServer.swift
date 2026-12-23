@@ -13,6 +13,11 @@ actor NClipServer {
     private var path: String?
     private var watchers: Set<Int32> = []
     private nonisolated let open = OSAllocatedUnfairLock(initialState: 0)
+    private nonisolated let ioQueue = DispatchQueue(
+        label: "com.ochi.nclip.io",
+        qos: .userInteractive,
+        attributes: .concurrent
+    )
 
     static let maxRequestBytes = 4 * 1024 * 1024
     static let maxConnections = 32
@@ -50,7 +55,7 @@ actor NClipServer {
                 bind(descriptor, $0, WirePaths.addressSize)
             }
         }
-        guard bound == 0, listen(descriptor, 8) == 0 else {
+        guard bound == 0, listen(descriptor, 128) == 0 else {
             NSLog("NClipServer: could not bind \(path) — errno \(errno)")
             close(descriptor)
             return false
@@ -164,16 +169,15 @@ actor NClipServer {
     }
 
     private nonisolated func serve(_ connection: Int32) {
-        let thread = Thread { [weak self] in
+        ioQueue.async { [weak self] in
             self?.read(connection)
         }
-        thread.name = "NClipServer.connection"
-        thread.stackSize = 512 * 1024
-        thread.start()
     }
 
     private nonisolated func read(_ connection: Int32) {
         var pending = Data()
+        pending.reserveCapacity(4096)
+        var readOffset = 0
         var buffer = [UInt8](repeating: 0, count: 16 * 1024)
         var oversized = false
         reading: while true {
@@ -182,10 +186,11 @@ actor NClipServer {
             let chunk = buffer[0..<count]
             pending.append(contentsOf: chunk)
             if chunk.contains(0x0A) {
-                while let newline = pending.firstIndex(of: 0x0A) {
-                    let line = Data(pending[pending.startIndex..<newline])
-                    pending = Data(pending[pending.index(after: newline)...])
-                    oversized = line.count > Self.maxRequestBytes
+                while let newline = pending[readOffset...].firstIndex(of: 0x0A) {
+                    let lineLen = newline - readOffset
+                    let line = Data(pending[readOffset..<newline])
+                    readOffset = newline + 1
+                    oversized = lineLen > Self.maxRequestBytes
                     if oversized { break reading }
                     guard !line.isEmpty else { continue }
                     if handle(line, on: connection) == .park {
@@ -193,8 +198,15 @@ actor NClipServer {
                         return
                     }
                 }
+                if readOffset >= pending.count {
+                    pending.removeAll(keepingCapacity: true)
+                    readOffset = 0
+                } else if readOffset > 8192 {
+                    pending.removeSubrange(0..<readOffset)
+                    readOffset = 0
+                }
             }
-            oversized = pending.count > Self.maxRequestBytes
+            oversized = (pending.count - readOffset) > Self.maxRequestBytes
             if oversized { break }
         }
         if oversized {
