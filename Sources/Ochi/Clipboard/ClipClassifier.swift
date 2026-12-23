@@ -29,11 +29,57 @@ enum LinkParser {
     private static let maxLength = 2000
 
     static func url(from raw: String) -> String? {
+        // Fast UTF-8 pre-check: 99% of clipboard strings do not start with http://, https://, or www.
+        var copy = raw
+        let pre = copy.withUTF8 { buf -> (start: Int, end: Int, needsScheme: Bool)? in
+            var s = 0
+            var e = buf.count
+            while s < e, (buf[s] == 0x20 || buf[s] == 0x09 || buf[s] == 0x0A || buf[s] == 0x0D) { s &+= 1 }
+            while e > s, (buf[e &- 1] == 0x20 || buf[e &- 1] == 0x09 || buf[e &- 1] == 0x0A || buf[e &- 1] == 0x0D) { e &-= 1 }
+            let len = e - s
+            guard len >= 5, len <= maxLength * 4 else { return nil }
+            let b0 = buf[s] | 0x20
+            let needsScheme: Bool
+            if b0 == 0x68 { // 'h' -> http:// or https://
+                guard len >= 8,
+                      (buf[s &+ 1] | 0x20) == 0x74,
+                      (buf[s &+ 2] | 0x20) == 0x74,
+                      (buf[s &+ 3] | 0x20) == 0x70
+                else { return nil }
+                let next = buf[s &+ 4]
+                if next == 0x3A {
+                    guard buf[s &+ 5] == 0x2F, buf[s &+ 6] == 0x2F else { return nil }
+                } else if (next | 0x20) == 0x73 {
+                    guard len >= 9, buf[s &+ 5] == 0x3A, buf[s &+ 6] == 0x2F, buf[s &+ 7] == 0x2F else { return nil }
+                } else {
+                    return nil
+                }
+                needsScheme = false
+            } else if b0 == 0x77 { // 'w' -> www.
+                guard (buf[s &+ 1] | 0x20) == 0x77,
+                      (buf[s &+ 2] | 0x20) == 0x77,
+                      buf[s &+ 3] == 0x2E
+                else { return nil }
+                needsScheme = true
+            } else {
+                return nil
+            }
+            // Reject any embedded ASCII whitespace immediately.
+            var i = s
+            while i < e {
+                let c = buf[i]
+                if c <= 0x20 { return nil }
+                i &+= 1
+            }
+            return (s, e, needsScheme)
+        }
+        guard let pre else { return nil }
+
         let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty, value.count <= maxLength else { return nil }
         guard !value.contains(where: \.isWhitespace) else { return nil }
 
-        let candidate = value.lowercased().hasPrefix("www.") ? "https://" + value : value
+        let candidate = pre.needsScheme ? "https://" + value : value
 
         guard var components = URLComponents(string: candidate) else { return nil }
         guard let scheme = components.scheme?.lowercased(), scheme == "http" || scheme == "https",
@@ -60,10 +106,75 @@ enum LinkParser {
 
 enum ColorParser {
     static func hex(from raw: String) -> String? {
-        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        // 64, not 32: the app writes `oklab(51.1% 0.0279 -0.2284 / 0.8)` at 33 characters and must read its own output back.
-        guard value.count <= 64 else { return nil }
-        return bareHex(value) ?? functional(value)
+        // Fast UTF-8 reject before Foundation whitespace trimming and lowercasing.
+        var copy = raw
+        enum QuickKind { case bareHex(String), functional, none }
+        let quick = copy.withUTF8 { buf -> QuickKind in
+            var s = 0
+            var e = buf.count
+            while s < e, (buf[s] == 0x20 || buf[s] == 0x09 || buf[s] == 0x0A || buf[s] == 0x0D) { s &+= 1 }
+            while e > s, (buf[e &- 1] == 0x20 || buf[e &- 1] == 0x09 || buf[e &- 1] == 0x0A || buf[e &- 1] == 0x0D) { e &-= 1 }
+            let len = e - s
+            guard len >= 3, len <= 64 else { return .none }
+            let b0 = buf[s]
+            if b0 == 0x23 || isASCIIHex(b0) {
+                if let hex = bareHexUTF8(buf, s, e) { return .bareHex(hex) }
+            }
+            if buf[e &- 1] == 0x29 { // ')'
+                let lc = b0 | 0x20
+                if lc == 0x72 || lc == 0x68 || lc == 0x6F { // r(gb), h(sl/sb/sv), o(klch/klab)
+                    return .functional
+                }
+            }
+            return .none
+        }
+        switch quick {
+        case .bareHex(let hex): return hex
+        case .none: return nil
+        case .functional:
+            let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard value.count <= 64 else { return nil }
+            return functional(value)
+        }
+    }
+
+    @inline(__always)
+    private static func isASCIIHex(_ b: UInt8) -> Bool {
+        (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x46) || (b >= 0x61 && b <= 0x66)
+    }
+
+    private static func bareHexUTF8(_ buf: UnsafeBufferPointer<UInt8>, _ s: Int, _ e: Int) -> String? {
+        let hadHash = buf[s] == 0x23
+        let ds = hadHash ? s &+ 1 : s
+        let count = e - ds
+        guard count == 3 || count == 4 || count == 6 || count == 8 else { return nil }
+        var hasDigit = false
+        for i in ds..<e {
+            let c = buf[i]
+            if c >= 0x30 && c <= 0x39 {
+                hasDigit = true
+            } else if !((c >= 0x41 && c <= 0x46) || (c >= 0x61 && c <= 0x66)) {
+                return nil
+            }
+        }
+        if !hadHash && !hasDigit { return nil }
+        var out = [UInt8]()
+        out.reserveCapacity(count <= 4 ? (count * 2 + 1) : (count + 1))
+        out.append(0x23) // '#'
+        if count <= 4 {
+            for i in ds..<e {
+                let c = buf[i]
+                let up = (c >= 0x61 && c <= 0x66) ? (c &- 32) : c
+                out.append(up)
+                out.append(up)
+            }
+        } else {
+            for i in ds..<e {
+                let c = buf[i]
+                out.append((c >= 0x61 && c <= 0x66) ? (c &- 32) : c)
+            }
+        }
+        return String(decoding: out, as: UTF8.self)
     }
 
     // MARK: Hex
@@ -163,10 +274,21 @@ enum ColorParser {
         Double(raw.hasSuffix("%") ? String(raw.dropLast()) : raw).map { $0 / 100 }
     }
 
+    private static let hexDigits: [UInt8] = Array("0123456789ABCDEF".utf8)
+
     private static func format(_ rgb: [Int], alpha: Int) -> String? {
         guard rgb.count == 3 else { return nil }
-        let base = String(format: "#%02X%02X%02X", rgb[0], rgb[1], rgb[2])
-        return alpha == 255 ? base : base + String(format: "%02X", alpha)
+        var bytes: [UInt8] = [
+            0x23,
+            hexDigits[(rgb[0] >> 4) & 0xF], hexDigits[rgb[0] & 0xF],
+            hexDigits[(rgb[1] >> 4) & 0xF], hexDigits[rgb[1] & 0xF],
+            hexDigits[(rgb[2] >> 4) & 0xF], hexDigits[rgb[2] & 0xF]
+        ]
+        if alpha != 255 {
+            bytes.append(hexDigits[(alpha >> 4) & 0xF])
+            bytes.append(hexDigits[alpha & 0xF])
+        }
+        return String(decoding: bytes, as: UTF8.self)
     }
 
     private static func hslToRGB(h: Double, s: Double, l: Double) -> [Int] {
@@ -243,6 +365,25 @@ enum ColorParser {
     /// `ColorProbe` runs ahead of `TextProbe`, so anything accepted here stops being a text clip.
     /// Distinct unrecognised words, not occurrences: syntax like `calc` repeats, prose does not.
     static func palette(from raw: String) -> [Token]? {
+        // Fast UTF-8 pre-filter: a palette must have at least 2 color tokens (`#` or `(`) and no embedded newlines.
+        var copy = raw
+        let plausible = copy.withUTF8 { buf -> Bool in
+            var s = 0
+            var e = buf.count
+            while s < e, (buf[s] == 0x20 || buf[s] == 0x09 || buf[s] == 0x0A || buf[s] == 0x0D) { s &+= 1 }
+            while e > s, (buf[e &- 1] == 0x20 || buf[e &- 1] == 0x09 || buf[e &- 1] == 0x0A || buf[e &- 1] == 0x0D) { e &-= 1 }
+            guard e - s >= 7, e - s <= 2000 * 4 else { return false }
+            var markers = 0
+            var i = s
+            while i < e {
+                let c = buf[i]
+                if c == 0x0A || c == 0x0D { return false }
+                if c == 0x23 || c == 0x28 { markers &+= 1 }
+                i &+= 1
+            }
+            return markers >= 2
+        }
+        guard plausible else { return nil }
         let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard value.count <= 2000, !value.contains(where: \.isNewline) else { return nil }
         let found = tokens(in: value)

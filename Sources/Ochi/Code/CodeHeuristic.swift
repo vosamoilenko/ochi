@@ -36,37 +36,328 @@ enum CodeHeuristic {
 
     static func verdict(for source: String, tuning: Tuning = .balanced) -> Verdict {
         let empty = Verdict(isCode: false, codeLineRatio: 0, proseLineCount: 0, scannedLineCount: 0)
-        guard source.count <= maxLength else { return empty }
+        // UTF-8 byte count is an upper bound on Character count; reject massive strings in O(1) first.
+        guard source.utf8.count <= maxLength * 4, source.count <= maxLength else { return empty }
 
-        let lines = source
-            .split(separator: "\n", omittingEmptySubsequences: false)
-            .prefix(maxScannedLines)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-        let content = lines.filter { !$0.isEmpty }
-        guard !content.isEmpty else { return empty }
+        var copy = source
+        return copy.withUTF8 { buf in
+            let n = buf.count
+            guard n > 0 else { return empty }
 
-        if let first = content.first, isDeclarative(first) {
-            return Verdict(isCode: true, codeLineRatio: 1, proseLineCount: 0, scannedLineCount: content.count)
+            var lineCount = 0
+            var contentCount = 0
+            var proseCount = 0
+            var structuralCount = 0
+            var firstLineStrong = false
+            var firstNonEmptyChecked = false
+
+            var pos = 0
+            while pos <= n && lineCount < maxScannedLines {
+                let rawStart = pos
+                var rawEnd = pos
+                while rawEnd < n, buf[rawEnd] != 0x0A { rawEnd &+= 1 }
+                pos = rawEnd &+ 1
+                lineCount &+= 1
+
+                // Trim ASCII/Unicode leading & trailing horizontal whitespace.
+                var s = rawStart
+                var e = rawEnd
+                while s < e, isTrimWS(buf[s]) { s &+= 1 }
+                while e > s, isTrimWS(buf[e &- 1]) { e &-= 1 }
+                guard s < e else { continue }
+
+                if !firstNonEmptyChecked {
+                    firstNonEmptyChecked = true
+                    if isDeclarativeUTF8(buf, s, e) {
+                        // Count remaining non-empty lines up to maxScannedLines for exact scannedLineCount parity.
+                        var total = 1
+                        while pos <= n && lineCount < maxScannedLines {
+                            var re = pos
+                            while re < n, buf[re] != 0x0A { re &+= 1 }
+                            var ls = pos; var le = re
+                            while ls < le, isTrimWS(buf[ls]) { ls &+= 1 }
+                            while le > ls, isTrimWS(buf[le &- 1]) { le &-= 1 }
+                            if ls < le { total &+= 1 }
+                            pos = re &+ 1
+                            lineCount &+= 1
+                        }
+                        return Verdict(isCode: true, codeLineRatio: 1, proseLineCount: 0, scannedLineCount: total)
+                    }
+                    firstLineStrong = strongSignalUTF8(buf, s, e)
+                    if firstLineStrong || weakSignalUTF8(buf, s, e) { structuralCount &+= 1 }
+                    if isProseUTF8(buf, s, e) { proseCount &+= 1 }
+                    contentCount = 1
+                    continue
+                }
+
+                contentCount &+= 1
+                if isProseUTF8(buf, s, e) { proseCount &+= 1 }
+                if strongSignalUTF8(buf, s, e) || weakSignalUTF8(buf, s, e) { structuralCount &+= 1 }
+            }
+
+            guard contentCount > 0 else { return empty }
+            let ratio = Double(structuralCount) / Double(contentCount)
+            let isCode: Bool
+            if tuning.vetoProse, proseCount > 0 {
+                isCode = false
+            } else if contentCount == 1 {
+                isCode = tuning.allowSingleLine && firstLineStrong
+            } else {
+                isCode = ratio > tuning.threshold
+            }
+            return Verdict(
+                isCode: isCode,
+                codeLineRatio: ratio,
+                proseLineCount: proseCount,
+                scannedLineCount: contentCount
+            )
+        }
+    }
+
+    @inline(__always)
+    private static func isTrimWS(_ b: UInt8) -> Bool {
+        b == 0x20 || b == 0x09 || b == 0x0D
+    }
+
+    @inline(__always)
+    private static func eqPrefix(_ buf: UnsafeBufferPointer<UInt8>, _ s: Int, _ e: Int, _ lit: StaticString) -> Bool {
+        let len = lit.utf8CodeUnitCount
+        guard e - s >= len else { return false }
+        return lit.withUTF8Buffer { l in
+            for i in 0..<len where buf[s &+ i] != l[i] { return false }
+            return true
+        }
+    }
+
+    private static func isDeclarativeUTF8(_ buf: UnsafeBufferPointer<UInt8>, _ s: Int, _ e: Int) -> Bool {
+        let b = buf[s]
+        switch b {
+        case 0x23: return eqPrefix(buf, s, e, "#!")
+        case 0x3C: return eqPrefix(buf, s, e, "<?xml") || eqPrefix(buf, s, e, "<!DOCTYPE")
+        case 0x2D: return eqPrefix(buf, s, e, "--- a/")
+        case 0x64: return eqPrefix(buf, s, e, "diff --git")
+        case 0x40: return eqPrefix(buf, s, e, "@@ ")
+        default: return false
+        }
+    }
+
+    /// Single-pass UTF-8 prose check: ends in `.`, `?`, or `!`, has >= 5 space-separated words, and zero code punctuation.
+    private static func isProseUTF8(_ buf: UnsafeBufferPointer<UInt8>, _ s: Int, _ e: Int) -> Bool {
+        let last = buf[e &- 1]
+        guard last == 0x2E || last == 0x3F || last == 0x21 else { return false }
+        var words = 0
+        var inWord = false
+        var i = s
+        while i < e {
+            let b = buf[i]
+            if b < 128 && codePunctMask[Int(b)] != 0 { return false }
+            if b == 0x20 {
+                inWord = false
+            } else if !inWord {
+                inWord = true
+                words &+= 1
+            }
+            i &+= 1
+        }
+        return words >= 5
+    }
+
+    /// Lookup table for `{}[]<>=+*/\|&^~;$@`_` (128 entries).
+    private static let codePunctMask: [UInt8] = {
+        var t = [UInt8](repeating: 0, count: 128)
+        for ch in "{}[]<>=+*/\\|&^~;$@`_".utf8 { t[Int(ch)] = 1 }
+        return t
+    }()
+
+    /// Lookup table for `(){}[]:;,` used to trim the leading token in `startsWith`.
+    private static let tokenTrimMask: [UInt8] = {
+        var t = [UInt8](repeating: 0, count: 128)
+        for ch in "(){}[]:;,".utf8 { t[Int(ch)] = 1 }
+        return t
+    }()
+
+    /// Single-pass UTF-8 strong signal: braces, 2-char operators, trailing `;`, command keyword, or call/subscript.
+    private static func strongSignalUTF8(_ buf: UnsafeBufferPointer<UInt8>, _ s: Int, _ e: Int) -> Bool {
+        if buf[e &- 1] == 0x3B { return true } // trailing ';'
+        var hasParenOrBracket = false
+        var i = s
+        while i < e {
+            let b = buf[i]
+            switch b {
+            case 0x7B, 0x7D, 0x5B, 0x5D: // { } [ ]
+                return true
+            case 0x28: // '('
+                hasParenOrBracket = true
+            case 0x2D: // -> -=
+                if i + 1 < e && (buf[i + 1] == 0x3E || buf[i + 1] == 0x3D) { return true }
+            case 0x3D: // => ==
+                if i + 1 < e && (buf[i + 1] == 0x3E || buf[i + 1] == 0x3D) { return true }
+            case 0x3A: // ::
+                if i + 1 < e && buf[i + 1] == 0x3A { return true }
+            case 0x21: // !=
+                if i + 1 < e && buf[i + 1] == 0x3D { return true }
+            case 0x3E: // >=
+                if i + 1 < e && buf[i + 1] == 0x3D { return true }
+            case 0x3C: // <= </
+                if i + 1 < e && (buf[i + 1] == 0x3D || buf[i + 1] == 0x2F) { return true }
+            case 0x26: // &&
+                if i + 1 < e && buf[i + 1] == 0x26 { return true }
+            case 0x7C: // || |>
+                if i + 1 < e && (buf[i + 1] == 0x7C || buf[i + 1] == 0x3E) { return true }
+            case 0x2B: // +=
+                if i + 1 < e && buf[i + 1] == 0x3D { return true }
+            case 0x2A: // *= **
+                if i + 1 < e && (buf[i + 1] == 0x3D || buf[i + 1] == 0x2A) { return true }
+            case 0x2F: // /= />
+                if i + 1 < e && (buf[i + 1] == 0x3D || buf[i + 1] == 0x3E) { return true }
+            case 0x3F: // ?. ??
+                if i + 1 < e && (buf[i + 1] == 0x2E || buf[i + 1] == 0x3F) { return true }
+            default:
+                break
+            }
+            i &+= 1
+        }
+        if startsWithUTF8(commandKeywords, buf, s, e) { return true }
+        if hasParenOrBracket && hasCallOrSubscriptUTF8(buf, s, e) { return true }
+        return false
+    }
+
+    /// Matches `[A-Za-z_$][\w.$]*[(\[][^)\]]+[)\]]` with matched length > 3 (pure UTF-8, zero regex).
+    private static func hasCallOrSubscriptUTF8(_ buf: UnsafeBufferPointer<UInt8>, _ s: Int, _ e: Int) -> Bool {
+        var i = s
+        while i < e {
+            let b = buf[i]
+            if (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A) || b == 0x5F || b == 0x24 {
+                let start = i
+                i &+= 1
+                while i < e {
+                    let c = buf[i]
+                    if (c >= 0x41 && c <= 0x5A) || (c >= 0x61 && c <= 0x7A)
+                        || (c >= 0x30 && c <= 0x39) || c == 0x5F || c == 0x2E || c == 0x24
+                    {
+                        i &+= 1
+                    } else { break }
+                }
+                if i < e && (buf[i] == 0x28 || buf[i] == 0x5B) {
+                    var j = i &+ 1
+                    while j < e && buf[j] != 0x29 && buf[j] != 0x5D { j &+= 1 }
+                    if j < e && j > i &+ 1 && (j &+ 1 - start) > 3 {
+                        return true
+                    }
+                }
+            } else {
+                i &+= 1
+            }
+        }
+        return false
+    }
+
+    private static func weakSignalUTF8(_ buf: UnsafeBufferPointer<UInt8>, _ s: Int, _ e: Int) -> Bool {
+        if startsWithUTF8(keywords, buf, s, e) { return true }
+
+        // YAML key: `^-?\s*(?:["']?[a-z_][\w.\-]*["']?)\s*:`
+        var p = s
+        if p < e && buf[p] == 0x2D {
+            p &+= 1
+            while p < e, (buf[p] == 0x20 || buf[p] == 0x09) { p &+= 1 }
+        }
+        if p < e && (buf[p] == 0x22 || buf[p] == 0x27) { p &+= 1 }
+        if p < e && ((buf[p] >= 0x61 && buf[p] <= 0x7A) || buf[p] == 0x5F) {
+            var k = p &+ 1
+            while k < e {
+                let c = buf[k]
+                if (c >= 0x41 && c <= 0x5A) || (c >= 0x61 && c <= 0x7A)
+                    || (c >= 0x30 && c <= 0x39) || c == 0x5F || c == 0x2E || c == 0x2D
+                {
+                    k &+= 1
+                } else { break }
+            }
+            if k < e && (buf[k] == 0x22 || buf[k] == 0x27) { k &+= 1 }
+            while k < e, (buf[k] == 0x20 || buf[k] == 0x09) { k &+= 1 }
+            if k < e && buf[k] == 0x3A { return true }
         }
 
-        let prose = content.filter(isProse).count
-        let structural = content.filter { hasSignal($0) }.count
-        let ratio = Double(structural) / Double(content.count)
-
-        let isCode: Bool
-        if tuning.vetoProse, prose > 0 {
-            isCode = false
-        } else if content.count == 1 {
-            isCode = tuning.allowSingleLine && strongSignal(content[0])
-        } else {
-            isCode = ratio > tuning.threshold
+        // Assignment: `^(?:[a-z_][\w.]*|[A-Z][A-Z0-9_]*)\s*=\s*\S`
+        let b0 = buf[s]
+        if (b0 >= 0x61 && b0 <= 0x7A) || b0 == 0x5F {
+            var k = s &+ 1
+            while k < e {
+                let c = buf[k]
+                if (c >= 0x41 && c <= 0x5A) || (c >= 0x61 && c <= 0x7A)
+                    || (c >= 0x30 && c <= 0x39) || c == 0x5F || c == 0x2E
+                { k &+= 1 } else { break }
+            }
+            while k < e, (buf[k] == 0x20 || buf[k] == 0x09) { k &+= 1 }
+            if k < e && buf[k] == 0x3D {
+                k &+= 1
+                while k < e, (buf[k] == 0x20 || buf[k] == 0x09) { k &+= 1 }
+                if k < e { return true }
+            }
+        } else if b0 >= 0x41 && b0 <= 0x5A {
+            var k = s &+ 1
+            while k < e {
+                let c = buf[k]
+                if (c >= 0x41 && c <= 0x5A) || (c >= 0x30 && c <= 0x39) || c == 0x5F { k &+= 1 } else { break }
+            }
+            let identLen = k - s
+            var after = k
+            while after < e, (buf[after] == 0x20 || buf[after] == 0x09) { after &+= 1 }
+            if after < e && buf[after] == 0x3D {
+                after &+= 1
+                while after < e, (buf[after] == 0x20 || buf[after] == 0x09) { after &+= 1 }
+                if after < e { return true }
+            }
+            // Directive: `^[A-Z][A-Z0-9_]+\s+\S`
+            if identLen >= 2 && after > k && after < e { return true }
         }
-        return Verdict(
-            isCode: isCode,
-            codeLineRatio: ratio,
-            proseLineCount: prose,
-            scannedLineCount: content.count
-        )
+
+        // Closing delimiter line `})];,` of length <= 3
+        if e - s <= 3 {
+            var allDelims = true
+            for j in s..<e {
+                let c = buf[j]
+                if c != 0x7D && c != 0x29 && c != 0x5D && c != 0x3B && c != 0x2C {
+                    allDelims = false
+                    break
+                }
+            }
+            if allDelims { return true }
+        }
+
+        // Comments: // /* */ --
+        if e - s >= 2 {
+            let b1 = buf[s &+ 1]
+            if (b0 == 0x2F && (b1 == 0x2F || b1 == 0x2A))
+                || (b0 == 0x2A && b1 == 0x2F)
+                || (b0 == 0x2D && b1 == 0x2D)
+            {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func startsWithUTF8(
+        _ set: Set<String>,
+        _ buf: UnsafeBufferPointer<UInt8>,
+        _ s: Int,
+        _ e: Int
+    ) -> Bool {
+        var end = s
+        while end < e, buf[end] != 0x20 { end &+= 1 }
+        var ws = s
+        var we = end
+        while ws < we, buf[ws] < 128 && tokenTrimMask[Int(buf[ws])] != 0 { ws &+= 1 }
+        while we > ws, buf[we &- 1] < 128 && tokenTrimMask[Int(buf[we &- 1])] != 0 { we &-= 1 }
+        let len = we - ws
+        guard len >= 2 && len <= 12 else { return false }
+        var lower = [UInt8]()
+        lower.reserveCapacity(len)
+        for j in ws..<we {
+            let c = buf[j]
+            lower.append((c >= 65 && c <= 90) ? (c &+ 32) : c)
+        }
+        return set.contains(String(decoding: lower, as: UTF8.self))
     }
 
     // MARK: - Self-declared languages

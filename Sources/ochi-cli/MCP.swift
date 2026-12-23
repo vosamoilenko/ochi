@@ -259,89 +259,248 @@ enum Redaction {
 
     private static let identifierPunctuation: Set<Character> = ["-", "_", ".", ":"]
 
+    private struct ScanFlags {
+        var pem = false
+        var prefixedKey = false
+        var vendorToken = false
+        var aws = false
+        var jwt = false
+        var named = false
+    }
+
     static func mask(_ text: String) -> String {
+        guard !text.isEmpty else { return text }
         if isBarePassword(text) { return mask }
+
+        var copy = text
+        let flags = copy.withUTF8 { buf -> ScanFlags in
+            let n = buf.count
+            var f = ScanFlags()
+            var i = 0
+            while i < n {
+                let b = buf[i]
+                switch b {
+                case 0x42: // 'B' -> BEGIN or Bearer
+                    if i + 5 < n && buf[i &+ 1] == 0x45 && buf[i &+ 2] == 0x47
+                        && buf[i &+ 3] == 0x49 && buf[i &+ 4] == 0x4E && buf[i &+ 5] == 0x20
+                    {
+                        f.pem = true
+                    } else if matchesCI(buf, at: i, n: n, "bearer") {
+                        f.named = true
+                    }
+                case 0x62: // 'b' -> bearer
+                    if matchesCI(buf, at: i, n: n, "bearer") { f.named = true }
+                case 0x73, 0x53: // 's'/'S' -> sk-/sk_, secret
+                    if b == 0x73 && i + 2 < n && buf[i &+ 1] == 0x6B
+                        && (buf[i &+ 2] == 0x2D || buf[i &+ 2] == 0x5F)
+                    {
+                        f.prefixedKey = true
+                    } else if matchesCI(buf, at: i, n: n, "secret") {
+                        f.named = true
+                    }
+                case 0x70, 0x50: // 'p'/'P' -> pk-/pk_, pass, private
+                    if b == 0x70 && i + 2 < n && buf[i &+ 1] == 0x6B
+                        && (buf[i &+ 2] == 0x2D || buf[i &+ 2] == 0x5F)
+                    {
+                        f.prefixedKey = true
+                    } else if matchesCI(buf, at: i, n: n, "pass") || matchesCI(buf, at: i, n: n, "private") {
+                        f.named = true
+                    }
+                case 0x72: // 'r' -> rk-/rk_
+                    if i + 2 < n && buf[i &+ 1] == 0x6B && (buf[i &+ 2] == 0x2D || buf[i &+ 2] == 0x5F) {
+                        f.prefixedKey = true
+                    }
+                case 0x67: // 'g' -> gh[opsur]_, github_pat_, glpat-
+                    if i + 3 < n && buf[i &+ 1] == 0x68 && buf[i &+ 3] == 0x5F {
+                        let c2 = buf[i &+ 2]
+                        if c2 == 0x6F || c2 == 0x70 || c2 == 0x73 || c2 == 0x75 || c2 == 0x72 {
+                            f.vendorToken = true
+                        }
+                    } else if matchesExact(buf, at: i, n: n, "github_pat_") || matchesExact(buf, at: i, n: n, "glpat-") {
+                        f.vendorToken = true
+                    }
+                case 0x78: // 'x' -> xox[abeoprs]-
+                    if i + 4 < n && buf[i &+ 1] == 0x6F && buf[i &+ 2] == 0x78 && buf[i &+ 4] == 0x2D {
+                        f.vendorToken = true
+                    }
+                case 0x68: // 'h' -> hf_
+                    if i + 2 < n && buf[i &+ 1] == 0x66 && buf[i &+ 2] == 0x5F { f.vendorToken = true }
+                case 0x6E: // 'n' -> npm_
+                    if i + 3 < n && buf[i &+ 1] == 0x70 && buf[i &+ 2] == 0x6D && buf[i &+ 3] == 0x5F {
+                        f.vendorToken = true
+                    }
+                case 0x41, 0x61: // 'A'/'a' -> AIza, AKIA, ASIA, api, access
+                    if b == 0x41 {
+                        if matchesExact(buf, at: i, n: n, "AIza") { f.vendorToken = true }
+                        else if matchesExact(buf, at: i, n: n, "AKIA") || matchesExact(buf, at: i, n: n, "ASIA") {
+                            f.aws = true
+                        }
+                    }
+                    if matchesCI(buf, at: i, n: n, "api") || matchesCI(buf, at: i, n: n, "access") {
+                        f.named = true
+                    }
+                case 0x65: // 'e' -> eyJ
+                    if i + 2 < n && buf[i &+ 1] == 0x79 && buf[i &+ 2] == 0x4A { f.jwt = true }
+                case 0x74, 0x54: // 't'/'T' -> token
+                    if matchesCI(buf, at: i, n: n, "token") { f.named = true }
+                case 0x3A: // ':' -> :// (check user:pass@ only when URL scheme present)
+                    if i + 2 < n && buf[i &+ 1] == 0x2F && buf[i &+ 2] == 0x2F {
+                        // Only trigger named regex if an '@' follows (basic-auth URL `user:pass@host`).
+                        var j = i &+ 3
+                        while j < n && buf[j] > 0x20 && buf[j] != 0x2F {
+                            if buf[j] == 0x40 { f.named = true; break }
+                            j &+= 1
+                        }
+                    }
+                default:
+                    break
+                }
+                i &+= 1
+            }
+            return f
+        }
+
+        if !flags.pem && !flags.prefixedKey && !flags.vendorToken && !flags.aws && !flags.jwt && !flags.named {
+            return text
+        }
+
         var out = text
-        if out.contains("BEGIN ") {
-            out = out.replacing(pemPattern, with: mask)
-        }
-        let hasDashOrUnderscore = out.contains("-") || out.contains("_")
-        if hasDashOrUnderscore {
-            out = out.replacing(prefixedKeyPattern, with: mask)
-            out = out.replacing(vendorTokenPattern, with: mask)
-        } else if out.contains("AIza") {
-            out = out.replacing(vendorTokenPattern, with: mask)
-        }
-        if out.contains("AKIA") || out.contains("ASIA") {
-            out = out.replacing(awsKeyPattern, with: mask)
-        }
-        if out.contains("eyJ") {
-            out = out.replacing(jwtPattern, with: mask)
-        }
-        if out.contains(":") || out.contains("=") || out.range(of: "bearer", options: .caseInsensitive) != nil {
-            out = out.replacing(named) { "\($0.output.1)\(mask)" }
-        }
+        if flags.pem { out = out.replacing(pemPattern, with: mask) }
+        if flags.prefixedKey { out = out.replacing(prefixedKeyPattern, with: mask) }
+        if flags.vendorToken { out = out.replacing(vendorTokenPattern, with: mask) }
+        if flags.aws { out = out.replacing(awsKeyPattern, with: mask) }
+        if flags.jwt { out = out.replacing(jwtPattern, with: mask) }
+        if flags.named { out = out.replacing(named) { "\($0.output.1)\(mask)" } }
         return out
+    }
+
+    @inline(__always)
+    private static func matchesExact(_ buf: UnsafeBufferPointer<UInt8>, at i: Int, n: Int, _ lit: StaticString) -> Bool {
+        let len = lit.utf8CodeUnitCount
+        guard i + len <= n else { return false }
+        return lit.withUTF8Buffer { l in
+            for j in 0..<len where buf[i &+ j] != l[j] { return false }
+            return true
+        }
+    }
+
+    @inline(__always)
+    private static func matchesCI(_ buf: UnsafeBufferPointer<UInt8>, at i: Int, n: Int, _ lit: StaticString) -> Bool {
+        let len = lit.utf8CodeUnitCount
+        guard i + len <= n else { return false }
+        return lit.withUTF8Buffer { l in
+            for j in 0..<len where (buf[i &+ j] | 0x20) != l[j] { return false }
+            return true
+        }
     }
 
     /// One unbroken word mixing cases, digits and symbols (or high-transition random characters) is
     /// what a password manager generates. Exempts filenames, UUIDs, dates, hex hashes, and normal
     /// camelCase/PascalCase code identifiers.
     private static func isBarePassword(_ text: String) -> Bool {
-        let word = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard (10...128).contains(word.count), !word.contains(where: \.isWhitespace),
-              !word.contains("/"), !word.contains("://")
-        else { return false }
-        guard word.contains(where: \.isUppercase),
-              word.contains(where: \.isLowercase),
-              word.filter(\.isNumber).count >= 2
-        else { return false }
+        var copy = text
+        return copy.withUTF8 { buf -> Bool in
+            var s = 0
+            var e = buf.count
+            while s < e, (buf[s] == 0x20 || buf[s] == 0x09 || buf[s] == 0x0A || buf[s] == 0x0D) { s &+= 1 }
+            while e > s, (buf[e &- 1] == 0x20 || buf[e &- 1] == 0x09 || buf[e &- 1] == 0x0A || buf[e &- 1] == 0x0D) { e &-= 1 }
+            let len = e - s
+            guard len >= 10 && len <= 128 else { return false }
 
-        // Exempt filenames (`Screenshot2026-12-22.png`, `AppDelegate2.swift`).
-        if let dot = word.lastIndex(of: ".") {
-            let ext = word[word.index(after: dot)...].lowercased()
-            if knownFileExtensions.contains(ext) { return false }
-        }
-        // Exempt UUIDs and strings containing ISO dates (`2026-12-22`).
-        if word.wholeMatch(of: uuidPattern) != nil || word.firstMatch(of: isoDatePattern) != nil {
-            return false
-        }
-        // Exempt pure hex (e.g. mixed-case commit SHAs or hashes).
-        if word.allSatisfy(\.isHexDigit) { return false }
+            var hasUpper = false
+            var hasLower = false
+            var digits = 0
+            var allHex = true
+            var hasPasswordSymbol = false
+            var transitions = 0
+            var lastClass = -1
+            var currentLowerRun = 0
+            var maxLowerRun = 0
+            var lastDot = -1
 
-        var hasPasswordSymbol = false
-        var transitions = 0
-        var lastClass = -1
-        var currentLowerRun = 0
-        var maxLowerRun = 0
-
-        for ch in word {
-            let cls: Int
-            if ch.isUppercase {
-                cls = 0
-                currentLowerRun = 0
-            } else if ch.isLowercase {
-                cls = 1
-                currentLowerRun += 1
-                if currentLowerRun > maxLowerRun { maxLowerRun = currentLowerRun }
-            } else if ch.isNumber {
-                cls = 2
-                currentLowerRun = 0
-            } else {
-                cls = 3
-                currentLowerRun = 0
-                if !identifierPunctuation.contains(ch) {
+            var i = s
+            while i < e {
+                let b = buf[i]
+                if b <= 0x20 || b == 0x2F || b >= 0x80 {
+                    // Whitespace, slash, or non-ASCII (fall back only if non-ASCII? Wait: whitespace/slash reject immediately)
+                    if b <= 0x20 || b == 0x2F { return false }
+                    allHex = false
                     hasPasswordSymbol = true
+                    if lastClass >= 0, lastClass != 3 { transitions &+= 1 }
+                    lastClass = 3
+                    currentLowerRun = 0
+                    i &+= 1
+                    continue
+                }
+                let cls: Int
+                if b >= 0x41 && b <= 0x5A {
+                    hasUpper = true
+                    if b > 0x46 { allHex = false }
+                    cls = 0
+                    currentLowerRun = 0
+                } else if b >= 0x61 && b <= 0x7A {
+                    hasLower = true
+                    if b > 0x66 { allHex = false }
+                    cls = 1
+                    currentLowerRun &+= 1
+                    if currentLowerRun > maxLowerRun { maxLowerRun = currentLowerRun }
+                } else if b >= 0x30 && b <= 0x39 {
+                    digits &+= 1
+                    cls = 2
+                    currentLowerRun = 0
+                } else {
+                    allHex = false
+                    cls = 3
+                    currentLowerRun = 0
+                    if b == 0x2E { lastDot = i }
+                    else if b != 0x2D && b != 0x5F && b != 0x3A {
+                        hasPasswordSymbol = true
+                    }
+                }
+                if lastClass >= 0, cls != lastClass { transitions &+= 1 }
+                lastClass = cls
+                i &+= 1
+            }
+
+            guard hasUpper && hasLower && digits >= 2 && !allHex else { return false }
+
+            // Exempt filenames (`Screenshot2026-12-22.png`, `AppDelegate2.swift`).
+            if lastDot >= 0 && lastDot + 1 < e {
+                let ext = String(decoding: buf[(lastDot &+ 1)..<e], as: UTF8.self).lowercased()
+                if knownFileExtensions.contains(ext) { return false }
+            }
+            // Exempt UUIDs (36 bytes: 8-4-4-4-12).
+            if len == 36
+                && buf[s &+ 8] == 0x2D && buf[s &+ 13] == 0x2D
+                && buf[s &+ 18] == 0x2D && buf[s &+ 23] == 0x2D
+            {
+                var isUUID = true
+                for k in 0..<36 where k != 8 && k != 13 && k != 18 && k != 23 {
+                    let c = buf[s &+ k]
+                    if !((c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x46) || (c >= 0x61 && c <= 0x66)) {
+                        isUUID = false; break
+                    }
+                }
+                if isUUID { return false }
+            }
+            // Exempt ISO dates (`YYYY-MM-DD`).
+            if len >= 10 {
+                for k in s...(e - 10) {
+                    if buf[k &+ 4] == 0x2D && buf[k &+ 7] == 0x2D
+                        && isDigit(buf[k]) && isDigit(buf[k &+ 1]) && isDigit(buf[k &+ 2]) && isDigit(buf[k &+ 3])
+                        && isDigit(buf[k &+ 5]) && isDigit(buf[k &+ 6])
+                        && isDigit(buf[k &+ 8]) && isDigit(buf[k &+ 9])
+                    {
+                        return false
+                    }
                 }
             }
-            if lastClass >= 0, cls != lastClass { transitions += 1 }
-            lastClass = cls
-        }
 
-        // Symbols outside identifier punctuation (`!@#$%^&*+=?~` etc.) strongly indicate a password.
-        if hasPasswordSymbol { return true }
-        // Alphanumeric-only generated passwords (`xK9mPq2vLw8Z`) switch character classes rapidly
-        // and lack long English word runs (`Client`, `Connection`, `Release`).
-        return transitions >= 5 && maxLowerRun <= 3
+            if hasPasswordSymbol { return true }
+            return transitions >= 5 && maxLowerRun <= 3
+        }
     }
+
+    @inline(__always)
+    private static func isDigit(_ b: UInt8) -> Bool { b >= 0x30 && b <= 0x39 }
 }
