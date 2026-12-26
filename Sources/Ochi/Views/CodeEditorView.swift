@@ -264,7 +264,16 @@ final class CodeTextView: NSTextView {
 
     override var undoManager: UndoManager? { editorUndoManager }
 
-    static let editorFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+    static let editorFont: NSFont = {
+        if let descriptor = NSFont.systemFont(ofSize: 12, weight: .regular).fontDescriptor.withDesign(.monospaced) {
+            for _ in 0..<8 {
+                if let font = NSFont(descriptor: descriptor, size: 12) {
+                    return font
+                }
+            }
+        }
+        return NSFont.userFixedPitchFont(ofSize: 12) ?? NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+    }()
 
     static let paragraphStyle: NSParagraphStyle = {
         let style = NSMutableParagraphStyle()

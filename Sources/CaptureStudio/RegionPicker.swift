@@ -188,6 +188,26 @@ final class SelectionView: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     private static let blurContext = CIContext()
+
+    // Retain the pill font and attributes once for the process lifetime. On macOS 27,
+    // repeated uncached `NSFont.monospacedSystemFont(ofSize:weight:)` calls across draw
+    // frames race with CoreText's background typeface cleanup and transiently return nil
+    // despite the nonnull ObjC header, crashing `NSString.size(withAttributes:)`.
+    static let pillAttributes: [NSAttributedString.Key: Any] = [
+        .font: makePillFont(),
+        .foregroundColor: NSColor.white,
+    ]
+
+    private static func makePillFont() -> NSFont {
+        if let descriptor = NSFont.systemFont(ofSize: 12, weight: .medium).fontDescriptor.withDesign(.monospaced) {
+            for _ in 0..<8 {
+                if let font = NSFont(descriptor: descriptor, size: 12) {
+                    return font
+                }
+            }
+        }
+        return NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+    }
     private func prepare() async {
         guard let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true),
             window?.isVisible == true
@@ -355,9 +375,7 @@ final class SelectionView: NSView {
         let hint =
             windowMode ? "Click a window" : (live ? "Drag to record" : "Drag to select   ·   Space for window")
         let title = rect.isEmpty ? intent.rawValue + "    " + hint : "\(Int(px.width)) × \(Int(px.height)) px"
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .medium), .foregroundColor: NSColor.white,
-        ]
+        let attrs = Self.pillAttributes
         let size = (title as NSString).size(withAttributes: attrs)
         let cx = rect.isEmpty ? bounds.midX : rect.midX
         let y =
