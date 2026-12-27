@@ -87,6 +87,8 @@ extension CanvasModel {
             let item = Item(tool: .perspective, style: style(for: .perspective), points: perspectivePoints)
             perspectivePoints = []
             commit(item)
+            // The plane stays gathered: its fourth line and its warning are read off the selection.
+            selection = [item.id]
             perspectiveOpenID = item.id
             status = selectedDegeneracy ?? "Perspective plane placed"
         }

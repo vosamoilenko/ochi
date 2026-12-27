@@ -1035,7 +1035,9 @@ struct SettingsView: View {
 
             SettingsRow(
                 label: "Save captures to",
-                detail: abbreviatedPath(Folders.output.path)
+                detail: captureFolder.isEmpty
+                    ? "Recordings: \(abbreviatedPath(Folders.recordings.path)) · Screenshots: \(abbreviatedPath(Folders.output.path))"
+                    : abbreviatedPath(Folders.output.path)
             ) {
                 HStack(spacing: Token.Metric.base) {
                     if !captureFolder.isEmpty {
@@ -1043,7 +1045,7 @@ struct SettingsView: View {
                     }
                     ChipButton(
                         title: captureFolder.isEmpty
-                            ? Folders.apple.lastPathComponent
+                            ? "Choose…"
                             : (captureFolder as NSString).lastPathComponent
                     ) {
                         chooseCaptureFolder()

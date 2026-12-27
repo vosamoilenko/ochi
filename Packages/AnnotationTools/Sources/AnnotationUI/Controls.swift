@@ -95,7 +95,7 @@ public struct AnnotateIconButton: View {
         .buttonStyle(.plain)
         .help(help)
         .accessibilityLabel(help)
-        .onHover { hovering in
+        .onHoverAlways { hovering in
             withAnimation(Motion.hoverOverlay) { isHovering = hovering }
         }
         .onLongPressGesture(minimumDuration: 0, pressing: { pressing in

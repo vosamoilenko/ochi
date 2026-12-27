@@ -462,7 +462,7 @@ final class Recorder: NSObject, ObservableObject, SCContentSharingPickerObserver
                 do {
                     file = try Output.publish(
                         result.url,
-                        to: Folders.output.appendingPathComponent("Capture \(Folders.timestamp()).mp4"),
+                        to: Folders.recordings.appendingPathComponent("Capture \(Folders.timestamp()).mp4"),
                         tag: currentPreset.id)
                     published = true
                 } catch {

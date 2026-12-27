@@ -422,9 +422,9 @@ public final class CanvasModel {
 
     static let brushWeights: ClosedRange<Double> = 1...400
 
-    /// The armed drawing tool's weight, moved for the next mark. The mark just drawn is let go
-    /// first: it landed selected, and the weight is being set for the one after it. Declined with
-    /// Select in hand or a tool that has no line, so the keystroke falls through.
+    /// The armed drawing tool's weight, moved for the next mark. Anything gathered is let go first,
+    /// because the weight is being set for the mark after it. Declined with Select in hand or a tool
+    /// that has no line, so the keystroke falls through.
     @discardableResult
     func resizeBrush(_ next: (Double) -> Double) -> Bool {
         guard active != .select, activeDescriptor.capabilities.contains(.strokeWidth),
@@ -584,8 +584,8 @@ public final class CanvasModel {
         )
         item.imageID = key
         item.isAspectLocked = true
-        commit(item)
         toolState.arm(.select)
+        commit(item)
         status = "Image placed · \(Int(natural.width))×\(Int(natural.height)) — double-click to crop"
     }
 
@@ -690,14 +690,14 @@ public final class CanvasModel {
         history.record(doc)
     }
 
-    /// Every drawn item lands selected, so G, S and R act on it straight away. A drawing tool
-    /// stays in hand for the next shape until ⎋ or V; a single-use tool hands Select back, because
-    /// placing text or a note is followed by typing into it, not by placing another.
+    /// A drawn item lands unselected: selecting is the Select tool's job, and a drawing tool stays
+    /// in hand for the next shape until ⎋ or V. A single-use tool hands Select back with its item
+    /// gathered, because placing text or a note is followed by typing into it, not by placing another.
     func commit(_ item: Item) {
         checkpoint()
         items.append(item)
-        selection = [item.id]
         if activeDescriptor.capabilities.contains(.singleUse) { toolState.arm(.select) }
+        selection = active == .select ? [item.id] : []
     }
 
     /// How far, in screen points, the pointer has to travel from the press before a drawing tool
