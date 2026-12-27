@@ -262,7 +262,7 @@ struct VideoEdit: View {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.mpeg4Movie]
         panel.nameFieldStringValue = "Edited • " + url.lastPathComponent
-        panel.directoryURL = Folders.output
+        panel.directoryURL = Folders.recordings
         guard panel.runModal() == .OK, let target = panel.url, let size = Preset.parse(preset) else { return }
         busy = true
         notice = "Rendering a copy…"

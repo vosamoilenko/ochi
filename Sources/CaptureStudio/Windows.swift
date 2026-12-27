@@ -190,7 +190,7 @@ extension CaptureStudio {
     func saveAs(_ item: RecentFile) {
         let save = NSSavePanel()
         save.nameFieldStringValue = item.url.lastPathComponent
-        save.directoryURL = Folders.output
+        save.directoryURL = item.video ? Folders.recordings : Folders.output
         NSApp.activate(ignoringOtherApps: true)
         guard save.runModal() == .OK, let url = save.url else { return }
         do {

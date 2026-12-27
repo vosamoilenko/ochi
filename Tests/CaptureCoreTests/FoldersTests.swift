@@ -45,4 +45,18 @@ final class FoldersTests: XCTestCase {
         XCTAssertTrue(ts.contains(" at "))
         XCTAssertEqual(ts.count, 22)
     }
+
+    func testRecordingsDefaultToMoviesAndFollowTheChosenFolder() {
+        let defaults = UserDefaults.standard
+        let saved = defaults.string(forKey: CaptureKey.folder)
+        defer { defaults.set(saved, forKey: CaptureKey.folder) }
+
+        defaults.removeObject(forKey: CaptureKey.folder)
+        XCTAssertEqual(Folders.recordings.path, NSHomeDirectory() + "/Movies")
+        XCTAssertEqual(Folders.output, Folders.apple)
+
+        defaults.set("~/Captures", forKey: CaptureKey.folder)
+        XCTAssertEqual(Folders.recordings.path, NSHomeDirectory() + "/Captures")
+        XCTAssertEqual(Folders.output, Folders.recordings)
+    }
 }

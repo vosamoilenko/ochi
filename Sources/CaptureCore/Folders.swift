@@ -9,9 +9,19 @@ public enum Folders {
         return resolveDirectory(raw) ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Desktop", isDirectory: true)
     }
 
-    /// Where direct captures save: the `folder` setting, else Apple's screenshot folder.
-    public static var output: URL {
-        resolveDirectory(UserDefaults.standard.string(forKey: CaptureKey.folder)) ?? apple
+    /// Where screenshots save: the `folder` setting, else Apple's screenshot folder.
+    public static var output: URL { chosen ?? apple }
+
+    /// Where screen recordings save: the `folder` setting, else Movies.
+    public static var recordings: URL { chosen ?? movies }
+
+    private static var chosen: URL? {
+        resolveDirectory(UserDefaults.standard.string(forKey: CaptureKey.folder))
+    }
+
+    private static var movies: URL {
+        FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Movies", isDirectory: true)
     }
 
     /// Prefixes used by macOS native screenshots and screen recordings, including any custom
