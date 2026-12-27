@@ -37,6 +37,16 @@ struct AnnotateWorkspace: View {
                         .fixedSize(horizontal: true, vertical: false)
                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                         .shadow(color: .black.opacity(0.35), radius: 10, y: 3)
+                        .overlayPreferenceValue(ToolTipPreference.self) { tip in
+                            if let tip {
+                                GeometryReader { proxy in
+                                    let button = proxy[tip.bounds]
+                                    ToolTipBubble(name: tip.name, key: tip.key)
+                                        .position(x: button.midX, y: proxy.size.height + 20)
+                                }
+                                .allowsHitTesting(false)
+                            }
+                        }
                         .padding(.top, toolbarTop)
                 }
             }

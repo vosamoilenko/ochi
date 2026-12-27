@@ -63,11 +63,49 @@ enum ToolbarLayout {
     }
 }
 
+/// The hovered tool's name and key. The overlay draws it itself, because AppKit shows no tooltips
+/// in a panel whose app is not the active one.
+struct ToolTip {
+    let name: String
+    let key: String?
+    let bounds: Anchor<CGRect>
+}
+
+struct ToolTipPreference: PreferenceKey {
+    static let defaultValue: ToolTip? = nil
+    static func reduce(value: inout ToolTip?, nextValue: () -> ToolTip?) { value = value ?? nextValue() }
+}
+
+struct ToolTipBubble: View {
+    let name: String
+    let key: String?
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(name).foregroundStyle(Token.Palette.boneWhite)
+            if let key {
+                Text(key)
+                    .foregroundStyle(Token.Palette.ashMid)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(Token.Palette.hairline, in: RoundedRectangle(cornerRadius: 4))
+            }
+        }
+        .font(Token.Typo.meta)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(Token.Palette.graphiteRise, in: RoundedRectangle(cornerRadius: Token.Metric.controlRadius))
+        .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
+        .fixedSize()
+    }
+}
+
 /// One compact 42pt docked top bar: tools on the left, contextual style controls in the middle,
 /// and history, layers popover, zoom, and host-enabled actions on the right. Never covers artwork.
 struct EditorToolbar: View {
     @Bindable var model: CanvasModel
 
+    @State private var hoveredTool: ToolID?
     @State private var groupMemory: [String: ToolID] = [:]
     @State private var showsPalette = false
     @State private var showsMore = false
@@ -149,6 +187,13 @@ struct EditorToolbar: View {
             size: 28, glyph: 13
         ) {
             model.arm(id)
+        }
+        .onHoverAlways { hovering in
+            if hovering { hoveredTool = id } else if hoveredTool == id { hoveredTool = nil }
+        }
+        .anchorPreference(key: ToolTipPreference.self, value: .bounds) { bounds in
+            hoveredTool == id
+                ? ToolTip(name: id.label, key: model.profile.shortcut(for: id)?.label, bounds: bounds) : nil
         }
     }
 
