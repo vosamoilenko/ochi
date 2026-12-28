@@ -220,6 +220,15 @@ struct LiveTranscriptionTests {
         await models.release()
     }
 
+    @Test func warningMemoryPressureDoesNotEvictIdleModel() async throws {
+        let models = SpeechModels(idleLimit: .seconds(60))
+        try await models.loadForTesting {}
+        await models.handleMemoryPressure(critical: false)
+        #expect(await models.isLoaded)
+        await models.handleMemoryPressure(critical: true)
+        #expect(!(await models.isLoaded))
+    }
+
     @Test func downloadProgressQuantizesToWholePercentSteps() {
         #expect(SpeechModels.quantizedFraction(0.1234) == 0.12)
         #expect(SpeechModels.quantizedFraction(0.1249) == 0.12)
