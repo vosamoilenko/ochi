@@ -145,11 +145,11 @@ final class TranscribePillController {
                 panels[entry.displayID]?.orderOutFading()
             }
         }
-        if anyShown {
-            Task(priority: .utility) { await SpeechModels.shared.prewarm() }
-        }
         if reportedVisibility != anyShown {
             reportedVisibility = anyShown
+            if anyShown {
+                Task(priority: .utility) { await SpeechModels.shared.prewarm() }
+            }
             onVisibilityChanged?(anyShown)
         }
     }

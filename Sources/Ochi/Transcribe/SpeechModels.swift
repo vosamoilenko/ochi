@@ -11,7 +11,8 @@ actor SpeechModels {
     }
 
     /// Keep Parakeet warm across an entire working session (60 min).
-    /// macOS memory pressure still evicts immediately via `handleMemoryPressure`.
+    /// Critical macOS memory pressure still evicts immediately via `handleMemoryPressure`;
+    /// transient `.warning` pressure is ignored to avoid repeated ~450 MB CoreML/ANE AOT recompiles.
     static let idleLimit: Duration = .seconds(3600)
     private let idleLimit: Duration
 
@@ -41,7 +42,7 @@ actor SpeechModels {
     init(idleLimit: Duration = SpeechModels.idleLimit) {
         self.idleLimit = idleLimit
         let source = DispatchSource.makeMemoryPressureSource(
-            eventMask: [.warning, .critical],
+            eventMask: .critical,
             queue: .global(qos: .utility)
         )
         memoryPressure = source
@@ -153,7 +154,7 @@ actor SpeechModels {
     }
 
     func handleMemoryPressure(critical: Bool) {
-        if critical || leases == 0 {
+        if critical {
             unload()
         }
     }
