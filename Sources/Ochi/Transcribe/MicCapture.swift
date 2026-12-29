@@ -26,15 +26,27 @@ final class MicCapture: @unchecked Sendable {
     private let drained = DispatchSemaphore(value: 0)
     private let isStopping = Atomic<Bool>(false)
     private let delivered = Atomic<Int>(0)
+    private let lastDeliveryNs = Atomic<UInt64>(0)
+    private let consecutiveRenderErrors = Atomic<Int>(0)
+    private let lastRenderError = Atomic<Int32>(0)
+    private let renderErrorNotified = Atomic<Bool>(false)
     private let onBuffer: @Sendable (AVAudioPCMBuffer) -> Void
+    private let onRenderError: (@Sendable (OSStatus) -> Void)?
     private var isDraining = false
     private var hasStoppedIO = false
     private var hasDisposed = false
 
+    private static let renderErrorThreshold = 4
+
     var deliveredFrames: Int { delivered.load(ordering: .relaxed) }
+    var lastDeliveryUptimeNanoseconds: UInt64 { lastDeliveryNs.load(ordering: .relaxed) }
 
     /// The client format takes the device's rate and channel count as read here: the unit does not convert sample rates on input.
-    init(device: AudioObjectID, onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws {
+    init(
+        device: AudioObjectID,
+        onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void,
+        onRenderError: (@Sendable (OSStatus) -> Void)? = nil
+    ) throws {
         var description = AudioComponentDescription(
             componentType: kAudioUnitType_Output,
             componentSubType: kAudioUnitSubType_HALOutput,
@@ -91,6 +103,7 @@ final class MicCapture: @unchecked Sendable {
                 channels: Int(format.channelCount), capacity: Int(format.sampleRate) * 2
             )
             self.onBuffer = onBuffer
+            self.onRenderError = onRenderError
         } catch {
             AudioComponentInstanceDispose(unit)
             throw error
@@ -175,7 +188,15 @@ final class MicCapture: @unchecked Sendable {
         let bytes = frames * UInt32(MemoryLayout<Float>.size)
         for index in 0..<scratchList.count { scratchList[index].mDataByteSize = bytes }
         let status = AudioUnitRender(unit, flags, timestamp, bus, frames, scratchList.unsafeMutablePointer)
-        guard status == noErr else { return status }
+        guard status == noErr else {
+            lastRenderError.store(status, ordering: .relaxed)
+            let count = consecutiveRenderErrors.add(1, ordering: .relaxed).newValue
+            if count >= Self.renderErrorThreshold {
+                wake.signal()
+            }
+            return status
+        }
+        consecutiveRenderErrors.store(0, ordering: .relaxed)
         ring.write(scratchList, frames: Int(frames))
         wake.signal()
         return noErr
@@ -193,7 +214,15 @@ final class MicCapture: @unchecked Sendable {
                 ) else { break }
                 ring.read(into: buffer, frames: count)
                 delivered.add(count, ordering: .relaxed)
+                lastDeliveryNs.store(DispatchTime.now().uptimeNanoseconds, ordering: .relaxed)
                 onBuffer(buffer)
+            }
+            if !stopping,
+               consecutiveRenderErrors.load(ordering: .relaxed) >= Self.renderErrorThreshold,
+               !renderErrorNotified.exchange(true, ordering: .acquiringAndReleasing)
+            {
+                let status = OSStatus(lastRenderError.load(ordering: .relaxed))
+                onRenderError?(status)
             }
             if stopping { break }
             _ = wake.wait(timeout: .now() + .milliseconds(200))

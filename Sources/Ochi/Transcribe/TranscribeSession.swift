@@ -16,13 +16,20 @@ final class TranscribeSession {
 
     private(set) var state: State = .idle {
         didSet {
-            if !isRecording { isAskingCancel = false }
+            if !isRecording {
+                cancelPromptTask?.cancel()
+                cancelPromptTask = nil
+                isAskingCancel = false
+            }
         }
     }
     private(set) var isAskingCancel = false
     private(set) var recordingStartedAt: Date?
     private(set) var isWaitingForMic = false
     static let micWaitLimit: Duration = .milliseconds(400)
+    /// Auto-dismisses the Esc cancel confirmation so an accidental Esc in another app never stays armed
+    /// and hijacks a later Return keystroke.
+    static let defaultCancelPromptLimit: Duration = .milliseconds(3500)
     var inputDeviceUID: String = ""
 
     var onTranscript: ((String, NSRunningApplication?) -> Void)?
@@ -36,6 +43,7 @@ final class TranscribeSession {
     }
 
     private let makeProvider: @MainActor () -> any TranscriptionProvider
+    private let cancelPromptLimit: Duration
 
     private var recorder: MicRecorder?
     private var activeProvider: (any TranscriptionProvider)?
@@ -45,11 +53,16 @@ final class TranscribeSession {
     private var dictationTarget: NSRunningApplication?
     private var liveTask: Task<Void, Never>?
     private var micWait: Task<Void, Never>?
+    private var cancelPromptTask: Task<Void, Never>?
     private var work: Task<Void, Never>?
     /// A task, not the id, so a stop that lands before registration finishes can still withdraw the observer.
     private var progressWatch: Task<UUID, Never>?
 
-    init(makeProvider: @escaping @MainActor () -> any TranscriptionProvider) {
+    init(
+        cancelPromptLimit: Duration = TranscribeSession.defaultCancelPromptLimit,
+        makeProvider: @escaping @MainActor () -> any TranscriptionProvider
+    ) {
+        self.cancelPromptLimit = cancelPromptLimit
         self.makeProvider = makeProvider
     }
 
@@ -244,13 +257,28 @@ final class TranscribeSession {
     func askCancel() {
         guard isRecording else { return }
         isAskingCancel = true
+        cancelPromptTask?.cancel()
+        let limit = cancelPromptLimit
+        cancelPromptTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: limit)
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled, self.isAskingCancel else { return }
+            self.keepRecording()
+        }
     }
 
     func keepRecording() {
+        cancelPromptTask?.cancel()
+        cancelPromptTask = nil
         isAskingCancel = false
     }
 
     func cancelRecording() {
+        cancelPromptTask?.cancel()
+        cancelPromptTask = nil
         isAskingCancel = false
         guard isRecording else { return }
         paneClosed()
@@ -279,6 +307,10 @@ final class TranscribeSession {
             dictationTarget = nil
             endMicWait()
         }
+    }
+
+    func setStateForTesting(_ next: State) {
+        state = next
     }
 
     // MARK: First-run downloads

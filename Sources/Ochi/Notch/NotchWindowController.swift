@@ -594,18 +594,24 @@ final class NotchWindowController {
            passesEscape() {
             return false
         }
-        if !model.state.isExpanded, let session = model.transcribe,
-           let command = recordingKeyCommand(
-               for: stroke,
-               isRecording: session.isRecording,
-               isAskingCancel: session.isAskingCancel
-           ) {
-            switch command {
-            case .askCancel: session.askCancel()
-            case .keepRecording: session.keepRecording()
-            case .cancelRecording: session.cancelRecording()
+        if !model.state.isExpanded, let session = model.transcribe, session.isRecording {
+            if let command = recordingKeyCommand(
+                for: stroke,
+                isRecording: true,
+                isAskingCancel: session.isAskingCancel
+            ) {
+                switch command {
+                case .askCancel: session.askCancel()
+                case .keepRecording: session.keepRecording()
+                case .cancelRecording: session.cancelRecording()
+                }
+                return true
             }
-            return true
+            if session.isAskingCancel {
+                // Any other key means the user went back to working in their app; disarm the cancel prompt
+                // so a later Return does not discard the dictation.
+                session.keepRecording()
+            }
         }
         guard model.state.isExpanded, !wantsKeyWindow else { return false }
         guard !model.state.isPinned || isPointerInPanel else { return false }
