@@ -118,10 +118,14 @@ actor SpeechModels {
         return (manager, layers)
     }
 
+    static func isV3Cached() -> Bool {
+        AsrModels.modelsExist(at: AsrModels.defaultCacheDirectory(for: .v3))
+    }
+
     /// Warm Parakeet weights and run a one-time silent ANE pass when weights are already cached on disk
     /// (never triggers a network download) so the first real utterance hits a hot ANE plan (~50 ms).
     func prewarm() async {
-        guard AsrModels.modelsExist(at: AsrModels.defaultCacheDirectory(for: .v3)) else { return }
+        guard Self.isV3Cached() else { return }
         let wasLoaded = cachedManager != nil
         guard let (manager, layers) = try? await asrManager() else { return }
         if !wasLoaded, leases == 0 {

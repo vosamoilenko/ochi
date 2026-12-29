@@ -2,6 +2,7 @@ import AVFoundation
 import CoreML
 import FluidAudio
 import Foundation
+import OchiWire
 
 /// Runs English-only streaming Parakeet Unified 0.6B (`int8`, `[70, 7, 7]` 1120 ms tier)
 /// fronted by Silero VAD (`VadManager`) for real-time speech gating and low-latency stop flush.

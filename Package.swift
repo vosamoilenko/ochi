@@ -66,6 +66,15 @@ let package = Package(
             path: "Sources/ochi-cli",
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),
+        .executableTarget(
+            name: "OchiSpeechWorker",
+            dependencies: [
+                "OchiWire",
+                .product(name: "FluidAudio", package: "FluidAudio"),
+            ],
+            path: "Sources/OchiSpeechWorker",
+            swiftSettings: [.swiftLanguageMode(.v6)]
+        ),
         .testTarget(
             name: "OchiTests",
             dependencies: [

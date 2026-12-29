@@ -1,5 +1,6 @@
 import FluidAudio
 import Foundation
+import OchiWire
 import Testing
 
 @testable import Ochi

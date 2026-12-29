@@ -152,6 +152,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             Task { await nclip.stop() }
             if preferences.cliEnabled { Darwin.unlink(WirePaths.socketURL().path) }
         }
+        SpeechWorkerClient.shared.terminateSynchronously()
     }
 
     private func installTerminateHandler() {
@@ -202,6 +203,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Task(priority: .utility) {
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled else { return }
+            if SpeechWorkerClient.shared.isWorkerAvailable {
+                let workerModel: SpeechWorkerModel = (choice == .englishUnified)
+                    ? .englishUnified
+                    : .multilingualV3
+                await SpeechWorkerClient.shared.prewarm(model: workerModel)
+                return
+            }
             switch choice {
             case .englishUnified:
                 await UnifiedSpeechEngine.shared.prewarm()
