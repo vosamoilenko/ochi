@@ -7,10 +7,14 @@ import Observation
 final class ThumbnailCache {
     static let defaultMaxEntries = 128
     static let defaultMaxBytes = 32 * 1_048_576
+    static let defaultMaxAnnotatedEntries = 32
+    static let defaultMaxAnnotatedBytes = 16 * 1_048_576
 
     private let blobs: BlobStore?
     private let maxEntries: Int
     private let maxBytes: Int
+    private let maxAnnotatedEntries: Int
+    private let maxAnnotatedBytes: Int
 
     private var images: [String: NSImage] = [:]
     @ObservationIgnored private var imageBytes: [String: Int] = [:]
@@ -20,23 +24,38 @@ final class ThumbnailCache {
     private var failed: Set<String> = []
 
     convenience init(blobs: BlobStore?) {
-        self.init(blobs: blobs, maxEntries: Self.defaultMaxEntries, maxBytes: Self.defaultMaxBytes)
+        self.init(
+            blobs: blobs,
+            maxEntries: Self.defaultMaxEntries,
+            maxBytes: Self.defaultMaxBytes,
+            maxAnnotatedEntries: Self.defaultMaxAnnotatedEntries,
+            maxAnnotatedBytes: Self.defaultMaxAnnotatedBytes
+        )
     }
 
     init(
         blobs: BlobStore?,
         maxEntries: Int,
-        maxBytes: Int = ThumbnailCache.defaultMaxBytes
+        maxBytes: Int = ThumbnailCache.defaultMaxBytes,
+        maxAnnotatedEntries: Int = ThumbnailCache.defaultMaxAnnotatedEntries,
+        maxAnnotatedBytes: Int = ThumbnailCache.defaultMaxAnnotatedBytes
     ) {
         self.blobs = blobs
         self.maxEntries = max(1, maxEntries)
         self.maxBytes = max(1, maxBytes)
+        self.maxAnnotatedEntries = max(1, maxAnnotatedEntries)
+        self.maxAnnotatedBytes = max(1, maxAnnotatedBytes)
     }
 
     var cachedCount: Int { images.count }
     var cachedByteCount: Int { totalImageBytes }
+    var annotatedCount: Int { annotated.count }
+    var annotatedByteCount: Int { totalAnnotatedBytes }
 
     private var annotated: [String: NSImage] = [:]
+    @ObservationIgnored private var annotatedBytes: [String: Int] = [:]
+    @ObservationIgnored private var totalAnnotatedBytes = 0
+    @ObservationIgnored private var annotatedLRU: [String] = []
 
     /// A counter, not a flag: views keep the decoded image in `@State` keyed on the blob filename, which annotation never changes,
     /// so each replacement needs a distinct `task(id:)` to re-run their load.
@@ -50,13 +69,21 @@ final class ThumbnailCache {
         guard let data else {
             // Bump only when a render was dropped, or every view keyed on this blob invalidates.
             guard annotated[name] != nil else { return }
-            annotated[name] = nil
+            removeAnnotatedEntry(name)
             annotatedRevisions[name, default: 0] += 1
             return
         }
         guard let image = Self.thumbnail(from: data) else { return }
+        if let oldBytes = annotatedBytes.removeValue(forKey: name) {
+            totalAnnotatedBytes = max(0, totalAnnotatedBytes - oldBytes)
+        }
+        let cost = Self.estimatedBitmapBytes(of: image, fallback: data.count)
         annotated[name] = image
+        annotatedBytes[name] = cost
+        totalAnnotatedBytes += cost
         recordAspect(for: name, image: image)
+        touchAnnotatedLRU(name)
+        evictAnnotatedIfNeeded(protecting: name)
         annotatedRevisions[name, default: 0] += 1
     }
 
@@ -73,7 +100,10 @@ final class ThumbnailCache {
     }
 
     func cached(_ name: String) -> NSImage? {
-        if let hit = annotated[name] { return hit }
+        if let hit = annotated[name] {
+            touchAnnotatedLRU(name)
+            return hit
+        }
         guard let hit = images[name] else { return nil }
         touchLRU(name)
         return hit
@@ -98,6 +128,9 @@ final class ThumbnailCache {
         aspects = aspects.filter { liveBlobFilenames.contains($0.key) }
         failed = failed.filter(liveBlobFilenames.contains)
         annotated = annotated.filter { liveBlobFilenames.contains($0.key) }
+        annotatedBytes = annotatedBytes.filter { liveBlobFilenames.contains($0.key) }
+        totalAnnotatedBytes = annotatedBytes.values.reduce(0, +)
+        annotatedLRU.removeAll { !liveBlobFilenames.contains($0) }
         annotatedRevisions = annotatedRevisions.filter { liveBlobFilenames.contains($0.key) }
     }
 
@@ -109,6 +142,9 @@ final class ThumbnailCache {
         aspects = [:]
         failed = []
         annotated = [:]
+        annotatedBytes = [:]
+        totalAnnotatedBytes = 0
+        annotatedLRU = []
         annotatedRevisions = [:]
     }
 
@@ -157,6 +193,40 @@ final class ThumbnailCache {
             images.removeValue(forKey: victim)
             if let cost = imageBytes.removeValue(forKey: victim) {
                 totalImageBytes = max(0, totalImageBytes - cost)
+            }
+        }
+    }
+
+    private func removeAnnotatedEntry(_ name: String) {
+        annotated.removeValue(forKey: name)
+        if let cost = annotatedBytes.removeValue(forKey: name) {
+            totalAnnotatedBytes = max(0, totalAnnotatedBytes - cost)
+        }
+        if let idx = annotatedLRU.firstIndex(of: name) {
+            annotatedLRU.remove(at: idx)
+        }
+    }
+
+    private func touchAnnotatedLRU(_ name: String) {
+        if annotatedLRU.last == name { return }
+        if let idx = annotatedLRU.firstIndex(of: name) {
+            annotatedLRU.remove(at: idx)
+        }
+        annotatedLRU.append(name)
+    }
+
+    private func evictAnnotatedIfNeeded(protecting current: String) {
+        while (annotated.count > maxAnnotatedEntries || totalAnnotatedBytes > maxAnnotatedBytes),
+              annotatedLRU.count > 1
+        {
+            let victim = annotatedLRU.removeFirst()
+            if victim == current {
+                annotatedLRU.append(victim)
+                break
+            }
+            annotated.removeValue(forKey: victim)
+            if let cost = annotatedBytes.removeValue(forKey: victim) {
+                totalAnnotatedBytes = max(0, totalAnnotatedBytes - cost)
             }
         }
     }

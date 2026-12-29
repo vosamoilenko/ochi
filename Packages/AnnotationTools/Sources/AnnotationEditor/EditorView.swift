@@ -13,10 +13,6 @@ public struct AnnotationEditorView: View {
     /// Whether the status line is drawn. A window with its own footer leaves it out.
     var showsStatusBar: Bool
 
-    /// The keyboard tap. Shortcuts belong to the editor, not to whichever card was clicked last —
-    /// a monitor keeps ⌫, ⌘Z and the tool keys working after focus has wandered into the chrome.
-    @State private var monitor: Any?
-
     public init(model: CanvasModel, showsStatusBar: Bool = true) {
         self.model = model
         self.showsStatusBar = showsStatusBar
@@ -28,19 +24,21 @@ public struct AnnotationEditorView: View {
             if showsStatusBar { StatusBar(model: model) }
         }
         .background(model.isOverlay ? Color.clear : Token.Palette.slateSink)
+        .background {
+            // Shortcuts belong to the editor, not to whichever card was clicked last —
+            // a window-bound monitor keeps ⌫, ⌘Z and the tool keys working after focus has
+            // wandered into the chrome without retaining the model past window teardown.
+            LocalEventMonitorView(mask: .keyDown) { [weak model] event in
+                guard let model else { return event }
+                let typing = event.window?.firstResponder is NSText
+                return model.handle(KeyStroke(event), isTyping: typing) ? nil : event
+            }
+            .allowsHitTesting(false)
+        }
         .onAppear {
             // The saved document and the remembered settings, before the first frame is drawn —
             // and only the first time this editor is shown.
             model.restoreOnce()
-            guard monitor == nil else { return }
-            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-                let typing = event.window?.firstResponder is NSText
-                return model.handle(KeyStroke(event), isTyping: typing) ? nil : event
-            }
-        }
-        .onDisappear {
-            if let monitor { NSEvent.removeMonitor(monitor) }
-            monitor = nil
         }
     }
 }
