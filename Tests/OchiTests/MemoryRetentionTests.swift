@@ -85,6 +85,60 @@ struct MemoryRetentionTests {
         #expect(cache.annotatedCount == 1)
     }
 
+    /// Annotation keeps the blob name, so an evicted render must not be answered with the unmarked picture.
+    @MainActor
+    @Test func evictingAnAnnotatedThumbnailNeverShowsTheUnmarkedPicture() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "ochi-thumb-annotated-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let blobs = try BlobStore(root: dir)
+        let name = try await blobs.store(imageData: makeSolidPNG(width: 64, height: 64), type: "public.png")
+        let cache = ThumbnailCache(blobs: blobs, maxEntries: 8, maxAnnotatedEntries: 1)
+        _ = await cache.load(name)
+
+        cache.setAnnotated(try makeSolidPNG(width: 32, height: 64), for: name)
+        cache.setAnnotated(try makeSolidPNG(width: 32, height: 64), for: "other.png")
+        #expect(cache.annotatedCount == 1)
+        #expect(cache.cached(name) == nil)
+
+        // Removing the markup must still reach views that hold the evicted render.
+        let revision = cache.annotatedRevision(name)
+        cache.setAnnotated(nil, for: name)
+        #expect(cache.annotatedRevision(name) > revision)
+        #expect(cache.cached(name)?.size.width == 64)
+    }
+
+    @MainActor
+    @Test func anEvictedAnnotatedThumbnailIsRenderedAgainOnLoad() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "ochi-thumb-again-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let blobs = try BlobStore(root: dir)
+        let annotations = try AnnotationStore(root: dir)
+        let name = try await blobs.store(imageData: makeSolidPNG(width: 64, height: 64), type: "public.png")
+        try await annotations.save(
+            Doc(
+                canvasSize: CGSize(width: 64, height: 64),
+                items: [Item(tool: .badge, style: .preset(for: .badge), points: [.zero])]
+            ),
+            for: name
+        )
+        let service = AnnotationRenderService()
+        service.blobs = blobs
+        service.annotations = annotations
+        let cache = ThumbnailCache(blobs: blobs, maxEntries: 8, maxAnnotatedEntries: 1)
+        cache.annotatedSource = { await service.flattened(blobFilename: $0) }
+
+        cache.setAnnotated(try #require(await service.flattened(blobFilename: name)), for: name)
+        cache.setAnnotated(try makeSolidPNG(width: 32, height: 64), for: "other.png")
+        #expect(cache.cached(name) == nil)
+
+        let again = await cache.load(name)
+        #expect(again != nil)
+        #expect(cache.annotatedCount == 1)
+        #expect(cache.cached(name) === again)
+    }
+
     @Test func highlightEngineUnloadsJSContextAfterIdleWindow() async throws {
         let engine = HighlightEngine(idleLimit: .milliseconds(80))
         #expect(await !engine.isLoaded)

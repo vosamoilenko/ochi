@@ -143,7 +143,7 @@ actor UnifiedSpeechEngine {
         }
 
         if useVADForSession {
-            let tail = gate.flush()
+            let tail = await flushSpeech()
             if !tail.isEmpty, let buffer = Self.makePCMBuffer(from: tail) {
                 try await manager.appendAudio(buffer)
             }
@@ -215,7 +215,23 @@ actor UnifiedSpeechEngine {
         } catch {
             NSLog("UnifiedSpeechEngine: Silero VAD failed mid-stream (%@); bypassing VAD", error.localizedDescription)
             useVADForSession = false
-            return samples
+            return gate.releaseHeldAudio() + samples
+        }
+    }
+
+    private func flushSpeech() async -> [Float] {
+        guard let vad = vadManager else { return gate.releaseHeldAudio() }
+        var localGate = gate
+        let streamState = vadStreamState
+        do {
+            let tail = try await localGate.flushAsync { chunk in
+                try await vad.processStreamingChunk(chunk, state: streamState).probability
+            }
+            gate = localGate
+            return tail
+        } catch {
+            NSLog("UnifiedSpeechEngine: Silero VAD failed at the end (%@)", error.localizedDescription)
+            return gate.releaseHeldAudio()
         }
     }
 

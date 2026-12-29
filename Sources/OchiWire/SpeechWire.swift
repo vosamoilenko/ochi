@@ -15,7 +15,8 @@ public enum SpeechWorkerRequest: Codable, Sendable, Equatable {
     case finish(sessionID: String)
     case cancel(sessionID: String)
     case transcribeFile(id: String, path: String, model: SpeechWorkerModel, useVAD: Bool)
-    case transcribeSamples(id: String, model: SpeechWorkerModel, useVAD: Bool)
+    /// Followed by as many PCM frames as it takes to carry `sampleCount` samples.
+    case transcribeSamples(id: String, model: SpeechWorkerModel, useVAD: Bool, sampleCount: Int)
     case shutdown
 }
 
@@ -41,6 +42,8 @@ public enum SpeechWireFrame: Sendable {
     public static let kindPCM: UInt8 = 0x02
     /// Guard against corrupt frames (64 MB max payload = >16 minutes of raw 16 kHz Float32 audio).
     public static let maxPayloadBytes: UInt32 = 64 * 1024 * 1024
+    /// One minute per frame: a recording of any length is sent as several frames that all stay under the cap.
+    public static let samplesPerFrame = 16_000 * 60
 
     public static func encodeJSON<T: Encodable>(_ value: T) throws -> Data {
         let payload = try JSONEncoder().encode(value)
@@ -142,6 +145,22 @@ public enum SpeechWireFrame: Sendable {
     }
 }
 
+/// Collects the PCM frames that follow a `transcribeSamples` request until the announced count has arrived.
+public struct SpeechSampleBatch: Sendable {
+    public let expectedCount: Int
+    public private(set) var samples: [Float] = []
+
+    public init(expectedCount: Int) {
+        self.expectedCount = expectedCount
+    }
+
+    public var isComplete: Bool { samples.count >= expectedCount }
+
+    public mutating func append(_ frame: [Float]) {
+        samples.append(contentsOf: frame)
+    }
+}
+
 /// Streaming speech-activity gate with pre-speech ring buffering and trailing silence hold.
 ///
 /// Shared between `Ochi` and `OchiSpeechWorker` with zero CoreML/FluidAudio dependency so `OchiCLI` stays lean.
@@ -231,6 +250,25 @@ public struct VadSpeechGate: Sendable {
         guard isSpeaking, !pending.isEmpty else { return [] }
         emittedSampleCount += pending.count
         return pending
+    }
+
+    /// Ends the stream like `flush()`, but first asks about audio too short to have been evaluated yet:
+    /// a last word spoken after a long pause sits entirely in that remainder while the gate is closed.
+    public mutating func flushAsync(evaluateChunk: ([Float]) async throws -> Float) async throws -> [Float] {
+        guard !isSpeaking, !pending.isEmpty else { return flush() }
+        guard try await evaluateChunk(pending) >= speechThreshold else { return flush() }
+        didDetectSpeech = true
+        return releaseHeldAudio()
+    }
+
+    /// Hands over everything received but not emitted, for when speech detection fails mid-stream
+    /// and the audio has to continue without a gate.
+    public mutating func releaseHeldAudio() -> [Float] {
+        let held = prePad + pending
+        prePad.removeAll(keepingCapacity: true)
+        pending.removeAll(keepingCapacity: true)
+        emittedSampleCount += held.count
+        return held
     }
 
     private mutating func apply(chunk: [Float], probability: Float, into emitted: inout [Float]) {

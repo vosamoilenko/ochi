@@ -56,6 +56,11 @@ final class ThumbnailCache {
     @ObservationIgnored private var annotatedBytes: [String: Int] = [:]
     @ObservationIgnored private var totalAnnotatedBytes = 0
     @ObservationIgnored private var annotatedLRU: [String] = []
+    /// Marked pictures whose render was dropped for space. Without this list the cache would answer for them
+    /// with the unmarked picture, which is stored under the same name.
+    @ObservationIgnored private var evictedAnnotated: Set<String> = []
+    /// Renders a marked picture again after its thumbnail was evicted.
+    @ObservationIgnored var annotatedSource: (@MainActor (String) async -> Data?)?
 
     /// A counter, not a flag: views keep the decoded image in `@State` keyed on the blob filename, which annotation never changes,
     /// so each replacement needs a distinct `task(id:)` to re-run their load.
@@ -68,12 +73,19 @@ final class ThumbnailCache {
     func setAnnotated(_ data: Data?, for name: String) {
         guard let data else {
             // Bump only when a render was dropped, or every view keyed on this blob invalidates.
-            guard annotated[name] != nil else { return }
+            let wasEvicted = evictedAnnotated.remove(name) != nil
+            guard wasEvicted || annotated[name] != nil else { return }
             removeAnnotatedEntry(name)
             annotatedRevisions[name, default: 0] += 1
             return
         }
-        guard let image = Self.thumbnail(from: data) else { return }
+        guard storeAnnotated(data, for: name) != nil else { return }
+        annotatedRevisions[name, default: 0] += 1
+    }
+
+    private func storeAnnotated(_ data: Data, for name: String) -> NSImage? {
+        guard let image = Self.thumbnail(from: data) else { return nil }
+        evictedAnnotated.remove(name)
         if let oldBytes = annotatedBytes.removeValue(forKey: name) {
             totalAnnotatedBytes = max(0, totalAnnotatedBytes - oldBytes)
         }
@@ -84,7 +96,7 @@ final class ThumbnailCache {
         recordAspect(for: name, image: image)
         touchAnnotatedLRU(name)
         evictAnnotatedIfNeeded(protecting: name)
-        annotatedRevisions[name, default: 0] += 1
+        return image
     }
 
     private static func thumbnail(from data: Data) -> NSImage? {
@@ -104,7 +116,7 @@ final class ThumbnailCache {
             touchAnnotatedLRU(name)
             return hit
         }
-        guard let hit = images[name] else { return nil }
+        guard !evictedAnnotated.contains(name), let hit = images[name] else { return nil }
         touchLRU(name)
         return hit
     }
@@ -131,6 +143,7 @@ final class ThumbnailCache {
         annotatedBytes = annotatedBytes.filter { liveBlobFilenames.contains($0.key) }
         totalAnnotatedBytes = annotatedBytes.values.reduce(0, +)
         annotatedLRU.removeAll { !liveBlobFilenames.contains($0) }
+        evictedAnnotated.formIntersection(liveBlobFilenames)
         annotatedRevisions = annotatedRevisions.filter { liveBlobFilenames.contains($0.key) }
     }
 
@@ -145,11 +158,22 @@ final class ThumbnailCache {
         annotatedBytes = [:]
         totalAnnotatedBytes = 0
         annotatedLRU = []
+        evictedAnnotated = []
         annotatedRevisions = [:]
     }
 
     func load(_ name: String) async -> NSImage? {
         if let hit = cached(name) { return hit }
+        if evictedAnnotated.contains(name) {
+            let revision = annotatedRevision(name)
+            let data = await annotatedSource?(name)
+            // The markup was saved again, removed, or restored by another view meanwhile: this render is out of date.
+            guard evictedAnnotated.contains(name), annotatedRevision(name) == revision else {
+                return await load(name)
+            }
+            if let data, let image = storeAnnotated(data, for: name) { return image }
+            evictedAnnotated.remove(name)
+        }
         guard !failed.contains(name), let blobs else { return nil }
 
         guard let data = await blobs.thumbnailData(name), let image = NSImage(data: data) else {
@@ -225,6 +249,7 @@ final class ThumbnailCache {
                 break
             }
             annotated.removeValue(forKey: victim)
+            evictedAnnotated.insert(victim)
             if let cost = annotatedBytes.removeValue(forKey: victim) {
                 totalAnnotatedBytes = max(0, totalAnnotatedBytes - cost)
             }

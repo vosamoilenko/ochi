@@ -400,6 +400,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         model.annotations.blobs = blobs
         model.annotations.annotations = annotationStore
         model.annotations.thumbnails = model.thumbnails
+        model.thumbnails?.annotatedSource = { [weak annotations = model.annotations] name in
+            await annotations?.flattened(blobFilename: name)
+        }
         let paste = PasteService(
             store: store,
             blobs: blobs,

@@ -25,7 +25,30 @@ struct OchiSpeechWorkerMain {
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
             Thread.detachNewThread {
                 let decoder = JSONDecoder()
-                var pendingSamplesTarget: (id: String, model: SpeechWorkerModel, useVAD: Bool)?
+                var pendingBatch: (id: String, model: SpeechWorkerModel, useVAD: Bool, audio: SpeechSampleBatch)?
+
+                func waitFor(_ work: @escaping @Sendable () async -> Void) {
+                    let sem = DispatchSemaphore(value: 0)
+                    Task {
+                        await work()
+                        sem.signal()
+                    }
+                    sem.wait()
+                }
+
+                func runBatchIfComplete() {
+                    guard let batch = pendingBatch, batch.audio.isComplete else { return }
+                    pendingBatch = nil
+                    waitFor {
+                        await runtime.handleTranscribeSamples(
+                            id: batch.id,
+                            samples: batch.audio.samples,
+                            model: batch.model,
+                            useVAD: batch.useVAD
+                        )
+                    }
+                }
+
                 while let frame = SpeechWireFrame.readNext(from: STDIN_FILENO) {
                     switch frame {
                     case .json(let data):
@@ -36,36 +59,19 @@ struct OchiSpeechWorkerMain {
                             done.resume()
                             return
                         }
-                        if case .transcribeSamples(let id, let model, let useVAD) = request {
-                            pendingSamplesTarget = (id, model, useVAD)
+                        if case .transcribeSamples(let id, let model, let useVAD, let sampleCount) = request {
+                            pendingBatch = (id, model, useVAD, SpeechSampleBatch(expectedCount: sampleCount))
+                            runBatchIfComplete()
                             continue
                         }
-                        let sem = DispatchSemaphore(value: 0)
-                        Task {
-                            await runtime.handle(request)
-                            sem.signal()
-                        }
-                        sem.wait()
+                        waitFor { await runtime.handle(request) }
                     case .pcm(let samples):
-                        let sem = DispatchSemaphore(value: 0)
-                        if let target = pendingSamplesTarget {
-                            pendingSamplesTarget = nil
-                            Task {
-                                await runtime.handleTranscribeSamples(
-                                    id: target.id,
-                                    samples: samples,
-                                    model: target.model,
-                                    useVAD: target.useVAD
-                                )
-                                sem.signal()
-                            }
+                        if pendingBatch != nil {
+                            pendingBatch?.audio.append(samples)
+                            runBatchIfComplete()
                         } else {
-                            Task {
-                                await runtime.handlePCM(samples)
-                                sem.signal()
-                            }
+                            waitFor { await runtime.handlePCM(samples) }
                         }
-                        sem.wait()
                     }
                 }
                 done.resume()
@@ -371,7 +377,7 @@ private actor WorkerRuntime {
         }
 
         if activeUseVAD {
-            let tail = gate.flush()
+            let tail = await flushSpeech()
             if !tail.isEmpty, let buffer = Self.makePCMBuffer(from: tail) {
                 try await manager.appendAudio(buffer)
             }
@@ -410,7 +416,7 @@ private actor WorkerRuntime {
             activeUseVAD = false
         }
 
-        let speech = activeUseVAD ? (await filterSpeech(samples) + gate.flush()) : samples
+        let speech = activeUseVAD ? (await filterSpeech(samples) + flushSpeech()) : samples
         var transcript = ""
         if !speech.isEmpty, let buffer = Self.makePCMBuffer(from: speech) {
             try await manager.appendAudio(buffer)
@@ -444,7 +450,23 @@ private actor WorkerRuntime {
         } catch {
             log("Silero VAD failed mid-stream (\(error.localizedDescription)); bypassing VAD")
             activeUseVAD = false
-            return samples
+            return gate.releaseHeldAudio() + samples
+        }
+    }
+
+    private func flushSpeech() async -> [Float] {
+        guard activeUseVAD, let vad = vadManager else { return gate.releaseHeldAudio() }
+        var localGate = gate
+        let streamState = vadStreamState
+        do {
+            let tail = try await localGate.flushAsync { chunk in
+                try await vad.processStreamingChunk(chunk, state: streamState).probability
+            }
+            gate = localGate
+            return tail
+        } catch {
+            log("Silero VAD failed at the end of the stream (\(error.localizedDescription))")
+            return gate.releaseHeldAudio()
         }
     }
 

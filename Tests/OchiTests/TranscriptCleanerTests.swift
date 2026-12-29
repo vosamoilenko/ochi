@@ -69,4 +69,22 @@ import Testing
                 == "Um I I think so."
         )
     }
+
+    @Test func keepsRepeatedDigitsAndSpelledLetters() {
+        #expect(
+            TranscriptCleaner.clean("Call five five five one two two.", removeFillers: true)
+                == "Call five five five one two two."
+        )
+        #expect(
+            TranscriptCleaner.clean("Spell it A N N A.", removeFillers: true)
+                == "Spell it A N N A."
+        )
+    }
+
+    @Test func keepsTheSpaceBeforeAWordThatStartsWithADot() {
+        #expect(
+            TranscriptCleaner.clean("We use C#, .NET and a .gitignore file .", removeFillers: true)
+                == "We use C#, .NET and a .gitignore file."
+        )
+    }
 }
