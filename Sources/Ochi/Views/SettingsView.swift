@@ -1130,8 +1130,35 @@ struct SettingsView: View {
             RowDivider()
 
             SettingsRow(
+                label: "Speech model",
+                detail: "English streaming uses Parakeet Unified + Silero VAD; switch to Multilingual for 25 languages."
+            ) {
+                Picker("", selection: $preferences.speechModel) {
+                    ForEach(SpeechModelChoice.allCases) { choice in
+                        Text(choice.label).tag(choice)
+                    }
+                }
+                .labelsHidden()
+                .frame(maxWidth: 190)
+            }
+
+            RowDivider()
+
+            SettingsRow(
+                label: "Clean filler words",
+                detail: "Strips spoken fillers like \"um\" / \"uh\" and immediate word stutters."
+            ) {
+                Toggle("", isOn: $preferences.cleanFillerWords)
+                    .accessibilityLabel("Clean filler words")
+                    .labelsHidden()
+                    .toggleStyle(NotchSwitchStyle())
+            }
+
+            RowDivider()
+
+            SettingsRow(
                 label: "Show live transcript",
-                detail: "Previews English while speaking (~640 MB download on first use)."
+                detail: "Previews speech while speaking (~565 MB download on first use)."
             ) {
                 Toggle("", isOn: $preferences.viz.showsLiveTranscript)
                     .accessibilityLabel("Show live transcript")

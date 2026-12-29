@@ -165,13 +165,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func installTranscription() {
+        let prefs = preferences
         let session = TranscribeSession {
             if ProcessInfo.processInfo.environment["OCHI_SPEECH_ENGINE"]?.lowercased() == "apple",
                #available(macOS 26.0, *)
             {
                 return AppleSpeechTranscriptionProvider()
             }
-            return ParakeetTranscriptionProvider()
+            switch prefs.speechModel {
+            case .englishUnified:
+                return UnifiedParakeetProvider()
+            case .multilingualV3:
+                return ParakeetTranscriptionProvider()
+            }
         }
         session.inputDeviceUID = preferences.transcribeInputDeviceUID
         session.onTranscript = { [weak model] text, target in
@@ -192,10 +198,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func scheduleSpeechPrewarm(after delay: Duration) {
         guard preferences.hasUsedDictation else { return }
         guard ProcessInfo.processInfo.environment["OCHI_SPEECH_ENGINE"]?.lowercased() != "apple" else { return }
+        let choice = preferences.speechModel
         Task(priority: .utility) {
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled else { return }
-            await SpeechModels.shared.prewarm()
+            switch choice {
+            case .englishUnified:
+                await UnifiedSpeechEngine.shared.prewarm()
+            case .multilingualV3:
+                await SpeechModels.shared.prewarm()
+            }
         }
     }
 

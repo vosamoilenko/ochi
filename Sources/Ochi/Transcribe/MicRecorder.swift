@@ -49,7 +49,11 @@ final class SampleAccumulator: @unchecked Sendable {
 
     @discardableResult
     func append(_ buffer: AVAudioPCMBuffer) -> AudioProgress {
-        guard buffer.frameLength > 0 else { return progress() }
+        appendWithSamples(buffer).progress
+    }
+
+    func appendWithSamples(_ buffer: AVAudioPCMBuffer) -> (progress: AudioProgress, samples: [Float]) {
+        guard buffer.frameLength > 0 else { return (progress(), []) }
         let resampled: [Float]? = converterLock.withLock { converter in
             if let ok = try? converter.resampleBuffer(buffer) {
                 return ok
@@ -64,9 +68,9 @@ final class SampleAccumulator: @unchecked Sendable {
             }
         }
         guard let resampled, !resampled.isEmpty else {
-            return progress()
+            return (progress(), [])
         }
-        return append(samples: resampled)
+        return (append(samples: resampled), resampled)
     }
 
     @discardableResult
@@ -214,7 +218,8 @@ final class MicRecorder {
 
     func start(
         onLive: @escaping @MainActor () -> Void,
-        onFailure: @escaping @MainActor (String) -> Void
+        onFailure: @escaping @MainActor (String) -> Void,
+        onSamples: (@Sendable ([Float]) -> Void)? = nil
     ) throws -> (
         updates: AsyncStream<SampleAccumulator.AudioProgress>,
         snapshot: @Sendable () -> SampleAccumulator.AudioSnapshot
@@ -252,7 +257,10 @@ final class MicRecorder {
                 }
                 sidecar?.write(handedOver)
                 AudioLevels.measure(handedOver, into: meter)
-                let progress = accumulator.append(handedOver)
+                let (progress, samples) = accumulator.appendWithSamples(handedOver)
+                if !samples.isEmpty {
+                    onSamples?(samples)
+                }
                 continuation.yield(progress)
             },
             onFailure: { message in

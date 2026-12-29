@@ -218,6 +218,14 @@ actor SpeechModels {
         observers[id] = nil
     }
 
+    func beginExternalDownload(_ what: String) -> (token: Int, progress: @Sendable (Double) -> Void) {
+        beginLoad(what)
+    }
+
+    func endExternalDownload(_ token: Int) {
+        endLoad(token)
+    }
+
     private func beginLoad(_ what: String) -> (token: Int, progress: @Sendable (Double) -> Void) {
         nextLoadToken += 1
         let token = nextLoadToken
