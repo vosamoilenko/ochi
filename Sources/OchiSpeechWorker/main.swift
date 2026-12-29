@@ -15,8 +15,6 @@ struct OchiSpeechWorkerMain {
     static func main() async {
         // Never die on SIGPIPE if parent closes stdout; exit cleanly on write failure / stdin EOF instead.
         signal(SIGPIPE, SIG_IGN)
-        // Ochi ignores SIGTERM, which a child inherits; without this its `terminate()` would do nothing here.
-        signal(SIGTERM, SIG_DFL)
 
         let idleSeconds = parseIdleSeconds(CommandLine.arguments)
         let writer = FrameWriter(fd: STDOUT_FILENO)

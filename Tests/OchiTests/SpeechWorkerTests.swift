@@ -94,7 +94,7 @@ import Testing
         #expect(await !client.isRunning)
     }
 
-    /// The app ignores SIGTERM in favour of a dispatch source, and an ignored signal stays ignored across exec.
+    /// The app ignores SIGTERM in favour of a dispatch source; the helper must not end up ignoring it too.
     @Test func workerObeysTerminateFromAParentThatIgnoresSIGTERM() async throws {
         let workerURL = try #require(locateBuiltWorker())
         let previous = signal(SIGTERM, SIG_IGN)
