@@ -29,10 +29,11 @@ struct TranscriptionError: Error, Equatable, CustomStringConvertible {
 }
 
 enum TranscriptFormatter {
-    static func plain(_ segments: [TranscriptSegment]) -> String {
-        segments.map(\.text)
+    static func plain(_ segments: [TranscriptSegment], cleanFillers: Bool = false) -> String {
+        let joined = segments.map(\.text)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
             .joined(separator: " ")
+        return TranscriptCleaner.clean(joined, removeFillers: cleanFillers)
     }
 }
