@@ -252,6 +252,25 @@ public struct VadSpeechGate: Sendable {
         return pending
     }
 
+    /// Ends the stream like `flush()`, but first asks about audio too short to have been evaluated yet:
+    /// a last word spoken after a long pause sits entirely in that remainder while the gate is closed.
+    public mutating func flushAsync(evaluateChunk: ([Float]) async throws -> Float) async throws -> [Float] {
+        guard !isSpeaking, !pending.isEmpty else { return flush() }
+        guard try await evaluateChunk(pending) >= speechThreshold else { return flush() }
+        didDetectSpeech = true
+        return releaseHeldAudio()
+    }
+
+    /// Hands over everything received but not emitted, for when speech detection fails mid-stream
+    /// and the audio has to continue without a gate.
+    public mutating func releaseHeldAudio() -> [Float] {
+        let held = prePad + pending
+        prePad.removeAll(keepingCapacity: true)
+        pending.removeAll(keepingCapacity: true)
+        emittedSampleCount += held.count
+        return held
+    }
+
     private mutating func apply(chunk: [Float], probability: Float, into emitted: inout [Float]) {
         if probability >= speechThreshold {
             didDetectSpeech = true

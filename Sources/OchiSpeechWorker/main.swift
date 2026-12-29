@@ -379,7 +379,7 @@ private actor WorkerRuntime {
         }
 
         if activeUseVAD {
-            let tail = gate.flush()
+            let tail = await flushSpeech()
             if !tail.isEmpty, let buffer = Self.makePCMBuffer(from: tail) {
                 try await manager.appendAudio(buffer)
             }
@@ -418,7 +418,7 @@ private actor WorkerRuntime {
             activeUseVAD = false
         }
 
-        let speech = activeUseVAD ? (await filterSpeech(samples) + gate.flush()) : samples
+        let speech = activeUseVAD ? (await filterSpeech(samples) + flushSpeech()) : samples
         var transcript = ""
         if !speech.isEmpty, let buffer = Self.makePCMBuffer(from: speech) {
             try await manager.appendAudio(buffer)
@@ -452,7 +452,23 @@ private actor WorkerRuntime {
         } catch {
             log("Silero VAD failed mid-stream (\(error.localizedDescription)); bypassing VAD")
             activeUseVAD = false
-            return samples
+            return gate.releaseHeldAudio() + samples
+        }
+    }
+
+    private func flushSpeech() async -> [Float] {
+        guard activeUseVAD, let vad = vadManager else { return gate.releaseHeldAudio() }
+        var localGate = gate
+        let streamState = vadStreamState
+        do {
+            let tail = try await localGate.flushAsync { chunk in
+                try await vad.processStreamingChunk(chunk, state: streamState).probability
+            }
+            gate = localGate
+            return tail
+        } catch {
+            log("Silero VAD failed at the end of the stream (\(error.localizedDescription))")
+            return gate.releaseHeldAudio()
         }
     }
 

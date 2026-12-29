@@ -71,6 +71,32 @@ import Testing
         #expect(tail.first == 2)
     }
 
+    @Test func aShortLastWordAfterAPauseIsNotDropped() async throws {
+        var gate = VadSpeechGate(prePadSamples: 4_096, silenceHoldChunks: 2)
+        #expect(gate.push(chunk(1)) { _ in 0.02 }.isEmpty)
+        // Shorter than one VAD chunk, so nobody has looked at it when the recording stops.
+        #expect(gate.push(chunk(2, count: 3_000)) { _ in 0.9 }.isEmpty)
+
+        let tail = try await gate.flushAsync { _ in 0.9 }
+        #expect(tail == chunk(1) + chunk(2, count: 3_000))
+        #expect(gate.emittedSampleCount == 7_096)
+    }
+
+    @Test func aSilentRemainderIsStillSuppressed() async throws {
+        var gate = VadSpeechGate()
+        #expect(gate.push(chunk(1, count: 3_000)) { _ in 0.9 }.isEmpty)
+        #expect(try await gate.flushAsync { _ in 0.02 }.isEmpty)
+        #expect(!gate.didDetectSpeech)
+    }
+
+    @Test func heldAudioIsHandedOverOnceWhenDetectionFails() {
+        var gate = VadSpeechGate(prePadSamples: 4_096)
+        #expect(gate.push(chunk(1)) { _ in 0.02 }.isEmpty)
+        #expect(gate.push(chunk(2, count: 100)) { _ in 0.02 }.isEmpty)
+        #expect(gate.releaseHeldAudio() == chunk(1) + chunk(2, count: 100))
+        #expect(gate.releaseHeldAudio().isEmpty)
+    }
+
     @Test func pcmBufferRoundTripsSamplesAt16kMono() throws {
         let input: [Float] = [0.0, 0.25, -0.5, 0.75, -0.125]
         let buffer = try #require(UnifiedSpeechEngine.makePCMBuffer(from: input))
