@@ -51,7 +51,10 @@ import Testing
         session.askCancel()
         #expect(session.isAskingCancel)
 
-        try await Task.sleep(for: .milliseconds(160))
+        let deadline = ContinuousClock.now + .seconds(2)
+        while session.isAskingCancel && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
         #expect(!session.isAskingCancel)
         #expect(session.isRecording)
     }

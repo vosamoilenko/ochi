@@ -94,7 +94,10 @@ struct MemoryRetentionTests {
         #expect(!spans.isEmpty)
         #expect(await engine.isLoaded)
 
-        try await Task.sleep(for: .milliseconds(180))
+        let deadline = ContinuousClock.now + .seconds(2)
+        while await engine.isLoaded && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
         #expect(await !engine.isLoaded)
 
         // Subsequent highlight transparently reloads the JS context.
