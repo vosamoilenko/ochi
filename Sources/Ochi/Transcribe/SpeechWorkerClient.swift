@@ -3,6 +3,15 @@ import Foundation
 import OchiWire
 import Synchronization
 
+/// The helper went away (crash, idle exit, kill) before it answered. The request itself may be fine on a new helper.
+struct SpeechWorkerConnectionError: LocalizedError, Equatable {
+    let message: String
+
+    init(_ message: String) { self.message = message }
+
+    var errorDescription: String? { message }
+}
+
 /// Manages the out-of-process `OchiSpeechWorker` helper binary over binary-framed stdio pipes.
 ///
 /// Running CoreML/ANE/E5RT speech inference in a short-lived helper process keeps Ochi's main UI
@@ -26,6 +35,8 @@ actor SpeechWorkerClient {
     private var pendingResults: [String: CheckedContinuation<String, any Error>] = [:]
     private var pendingPongs: [String: CheckedContinuation<Void, any Error>] = [:]
     private var partialHandlers: [String: @Sendable (String) -> Void] = [:]
+    /// The helper each streaming session began on; a replacement knows nothing about the session.
+    private var streamGenerations: [String: Int] = [:]
     private var activeDownloads: [String: (token: Int, progress: @Sendable (Double) -> Void)] = [:]
 
     init(executableURL: URL? = nil, arguments: [String] = []) {
@@ -86,8 +97,7 @@ actor SpeechWorkerClient {
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, any Error>) in
             pendingPongs[id] = cont
             if !sendRequest(.ping(id: id)) {
-                pendingPongs.removeValue(forKey: id)
-                cont.resume(throwing: TranscriptionError("Speech helper pipe closed."))
+                pendingPongs.removeValue(forKey: id)?.resume(throwing: Self.pipeClosed)
             }
         }
     }
@@ -110,14 +120,17 @@ actor SpeechWorkerClient {
         useVAD: Bool,
         onPartial: @escaping @Sendable (String) -> Void
     ) async throws {
+        // `cancel()` marks the calling task before it sends its own request, so a `begin` that lost that race
+        // stops here. Sent anyway, it would open a session nobody ends and keep the helper alive for good.
+        try Task.checkCancellation()
         try ensureRunning()
         partialHandlers[sessionID] = onPartial
+        streamGenerations[sessionID] = generation
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, any Error>) in
             pendingReady[sessionID] = cont
             if !sendRequest(.begin(sessionID: sessionID, model: model, useVAD: useVAD)) {
-                pendingReady.removeValue(forKey: sessionID)
                 partialHandlers.removeValue(forKey: sessionID)
-                cont.resume(throwing: TranscriptionError("Could not start speech helper session."))
+                pendingReady.removeValue(forKey: sessionID)?.resume(throwing: Self.pipeClosed)
             }
         }
     }
@@ -133,51 +146,71 @@ actor SpeechWorkerClient {
     }
 
     func finishStreaming(sessionID: String) async throws -> String {
+        let began = streamGenerations.removeValue(forKey: sessionID)
         defer { partialHandlers.removeValue(forKey: sessionID) }
-        guard process?.isRunning == true else {
-            throw TranscriptionError("Speech helper exited before finishing.")
+        guard process?.isRunning == true, began == generation else {
+            throw SpeechWorkerConnectionError("Speech helper exited before finishing.")
         }
         return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<String, any Error>) in
             pendingResults[sessionID] = cont
             if !sendRequest(.finish(sessionID: sessionID)) {
-                pendingResults.removeValue(forKey: sessionID)
-                cont.resume(throwing: TranscriptionError("Could not finish speech helper session."))
+                pendingResults.removeValue(forKey: sessionID)?.resume(throwing: Self.pipeClosed)
             }
         }
     }
 
     func cancelStreaming(sessionID: String) {
         partialHandlers.removeValue(forKey: sessionID)
+        streamGenerations.removeValue(forKey: sessionID)
         _ = sendRequest(.cancel(sessionID: sessionID))
     }
 
+    /// Retried once when the helper goes away: it may have been exiting for idleness just as this was sent.
     func transcribeFile(path: String, model: SpeechWorkerModel, useVAD: Bool) async throws -> String {
+        do {
+            return try await sendFile(path: path, model: model, useVAD: useVAD)
+        } catch is SpeechWorkerConnectionError {
+            return try await sendFile(path: path, model: model, useVAD: useVAD)
+        }
+    }
+
+    /// Retried once, like `transcribeFile`.
+    func transcribeSamples(_ samples: [Float], model: SpeechWorkerModel, useVAD: Bool) async throws -> String {
+        do {
+            return try await sendSamples(samples, model: model, useVAD: useVAD)
+        } catch is SpeechWorkerConnectionError {
+            return try await sendSamples(samples, model: model, useVAD: useVAD)
+        }
+    }
+
+    private func sendFile(path: String, model: SpeechWorkerModel, useVAD: Bool) async throws -> String {
         try ensureRunning()
         let id = UUID().uuidString
         return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<String, any Error>) in
             pendingResults[id] = cont
             if !sendRequest(.transcribeFile(id: id, path: path, model: model, useVAD: useVAD)) {
-                pendingResults.removeValue(forKey: id)
-                cont.resume(throwing: TranscriptionError("Speech helper pipe closed."))
+                pendingResults.removeValue(forKey: id)?.resume(throwing: Self.pipeClosed)
             }
         }
     }
 
-    func transcribeSamples(_ samples: [Float], model: SpeechWorkerModel, useVAD: Bool) async throws -> String {
+    private func sendSamples(_ samples: [Float], model: SpeechWorkerModel, useVAD: Bool) async throws -> String {
         try ensureRunning()
         let id = UUID().uuidString
         return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<String, any Error>) in
             pendingResults[id] = cont
-            let sentHeader = sendRequest(.transcribeSamples(id: id, model: model, useVAD: useVAD))
-            let sentAudio: Bool
-            if sentHeader, let fd = stdinPipe?.fileHandleForWriting.fileDescriptor {
-                sentAudio = SpeechWireFrame.writeAll(SpeechWireFrame.encodePCM(samples), to: fd)
-            } else {
-                sentAudio = false
+            var sent = sendRequest(
+                .transcribeSamples(id: id, model: model, useVAD: useVAD, sampleCount: samples.count)
+            )
+            var start = 0
+            while sent, start < samples.count, let fd = stdinPipe?.fileHandleForWriting.fileDescriptor {
+                let end = min(start + SpeechWireFrame.samplesPerFrame, samples.count)
+                sent = SpeechWireFrame.writeAll(SpeechWireFrame.encodePCM(Array(samples[start..<end])), to: fd)
+                start = end
             }
-            if !sentHeader || !sentAudio {
-                pendingResults.removeValue(forKey: id)
-                cont.resume(throwing: TranscriptionError("Speech helper pipe closed."))
+            if !sent {
+                handleDisconnect(generation: generation)
+                pendingResults.removeValue(forKey: id)?.resume(throwing: Self.pipeClosed)
             }
         }
     }
@@ -208,10 +241,23 @@ actor SpeechWorkerClient {
         }
     }
 
+    /// Not on the actor: a helper that stopped reading blocks the actor inside `write`, and only its death ends that.
+    nonisolated func killWorker() {
+        guard let proc = liveProcess.withLock({ $0 }), proc.isRunning else { return }
+        Darwin.kill(proc.processIdentifier, SIGKILL)
+    }
+
     // MARK: - Process Management
 
+    private static let pipeClosed = SpeechWorkerConnectionError("Speech helper pipe closed.")
+
     private func ensureRunning() throws {
-        if let process, process.isRunning { return }
+        if let process {
+            if process.isRunning { return }
+            // The exit can show here before the reader thread sees end of file. Requests still waiting on the old
+            // helper have to fail now: once `generation` moves on, its disconnect is ignored and they would hang.
+            handleDisconnect(generation: generation)
+        }
         guard let url = resolveExecutableURL() else {
             throw TranscriptionError("Speech helper executable is not available.")
         }
@@ -302,6 +348,8 @@ actor SpeechWorkerClient {
 
         case .error(let id, let message):
             let err = TranscriptionError(message)
+            partialHandlers.removeValue(forKey: id)
+            streamGenerations.removeValue(forKey: id)
             if let ready = pendingReady.removeValue(forKey: id) {
                 ready.resume(throwing: err)
             }
@@ -317,11 +365,13 @@ actor SpeechWorkerClient {
     private func handleDisconnect(generation gen: Int) {
         guard gen == generation else { return }
         try? stdinPipe?.fileHandleForWriting.close()
+        // A helper that closed its pipe but is still alive would otherwise be left behind with nobody to stop it.
+        killWorker()
         process = nil
         stdinPipe = nil
         stdoutPipe = nil
         liveProcess.withLock { $0 = nil }
-        failAllPending(with: TranscriptionError("Speech helper disconnected."))
+        failAllPending(with: SpeechWorkerConnectionError("Speech helper disconnected."))
         clearDownloads()
     }
 
@@ -339,6 +389,7 @@ actor SpeechWorkerClient {
         for cont in pongs.values { cont.resume(throwing: error) }
 
         partialHandlers.removeAll()
+        streamGenerations.removeAll()
     }
 
     private func clearDownloads() {

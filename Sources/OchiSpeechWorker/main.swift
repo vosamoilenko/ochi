@@ -15,6 +15,8 @@ struct OchiSpeechWorkerMain {
     static func main() async {
         // Never die on SIGPIPE if parent closes stdout; exit cleanly on write failure / stdin EOF instead.
         signal(SIGPIPE, SIG_IGN)
+        // Ochi ignores SIGTERM, which a child inherits; without this its `terminate()` would do nothing here.
+        signal(SIGTERM, SIG_DFL)
 
         let idleSeconds = parseIdleSeconds(CommandLine.arguments)
         let writer = FrameWriter(fd: STDOUT_FILENO)
@@ -25,7 +27,30 @@ struct OchiSpeechWorkerMain {
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
             Thread.detachNewThread {
                 let decoder = JSONDecoder()
-                var pendingSamplesTarget: (id: String, model: SpeechWorkerModel, useVAD: Bool)?
+                var pendingBatch: (id: String, model: SpeechWorkerModel, useVAD: Bool, audio: SpeechSampleBatch)?
+
+                func waitFor(_ work: @escaping @Sendable () async -> Void) {
+                    let sem = DispatchSemaphore(value: 0)
+                    Task {
+                        await work()
+                        sem.signal()
+                    }
+                    sem.wait()
+                }
+
+                func runBatchIfComplete() {
+                    guard let batch = pendingBatch, batch.audio.isComplete else { return }
+                    pendingBatch = nil
+                    waitFor {
+                        await runtime.handleTranscribeSamples(
+                            id: batch.id,
+                            samples: batch.audio.samples,
+                            model: batch.model,
+                            useVAD: batch.useVAD
+                        )
+                    }
+                }
+
                 while let frame = SpeechWireFrame.readNext(from: STDIN_FILENO) {
                     switch frame {
                     case .json(let data):
@@ -36,36 +61,19 @@ struct OchiSpeechWorkerMain {
                             done.resume()
                             return
                         }
-                        if case .transcribeSamples(let id, let model, let useVAD) = request {
-                            pendingSamplesTarget = (id, model, useVAD)
+                        if case .transcribeSamples(let id, let model, let useVAD, let sampleCount) = request {
+                            pendingBatch = (id, model, useVAD, SpeechSampleBatch(expectedCount: sampleCount))
+                            runBatchIfComplete()
                             continue
                         }
-                        let sem = DispatchSemaphore(value: 0)
-                        Task {
-                            await runtime.handle(request)
-                            sem.signal()
-                        }
-                        sem.wait()
+                        waitFor { await runtime.handle(request) }
                     case .pcm(let samples):
-                        let sem = DispatchSemaphore(value: 0)
-                        if let target = pendingSamplesTarget {
-                            pendingSamplesTarget = nil
-                            Task {
-                                await runtime.handleTranscribeSamples(
-                                    id: target.id,
-                                    samples: samples,
-                                    model: target.model,
-                                    useVAD: target.useVAD
-                                )
-                                sem.signal()
-                            }
+                        if pendingBatch != nil {
+                            pendingBatch?.audio.append(samples)
+                            runBatchIfComplete()
                         } else {
-                            Task {
-                                await runtime.handlePCM(samples)
-                                sem.signal()
-                            }
+                            waitFor { await runtime.handlePCM(samples) }
                         }
-                        sem.wait()
                     }
                 }
                 done.resume()

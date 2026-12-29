@@ -40,6 +40,30 @@ import Testing
         #expect(decodedSamples == samples)
     }
 
+    @Test func aSampleBatchIsCompleteOnlyWhenEveryAnnouncedSampleArrived() {
+        var batch = SpeechSampleBatch(expectedCount: 5)
+        #expect(!batch.isComplete)
+        batch.append([1, 2, 3])
+        #expect(!batch.isComplete)
+        batch.append([4, 5])
+        #expect(batch.isComplete)
+        #expect(batch.samples == [1, 2, 3, 4, 5])
+        #expect(SpeechSampleBatch(expectedCount: 0).isComplete)
+    }
+
+    @Test func aTruncatedOrOversizedFrameEndsTheStreamInsteadOfYieldingData() throws {
+        let whole = SpeechWireFrame.encodePCM([1, 2, 3])
+        let oversized = Data([0xFF, 0xFF, 0xFF, 0xFF, SpeechWireFrame.kindPCM])
+        for bytes in [whole.prefix(3), whole.prefix(9), oversized] {
+            var fds: [Int32] = [0, 0]
+            #expect(Darwin.pipe(&fds) == 0)
+            defer { Darwin.close(fds[0]) }
+            #expect(SpeechWireFrame.writeAll(Data(bytes), to: fds[1]))
+            Darwin.close(fds[1])
+            #expect(SpeechWireFrame.readNext(from: fds[0]) == nil)
+        }
+    }
+
     @Test func workerSubprocessPingsAutoExitsWhenIdleAndRespawnsCleanly() async throws {
         guard let workerURL = locateBuiltWorker() else {
             Issue.record("OchiSpeechWorker binary was not found next to test products")
@@ -68,6 +92,24 @@ import Testing
 
         await client.shutdown()
         #expect(await !client.isRunning)
+    }
+
+    /// The app ignores SIGTERM in favour of a dispatch source, and an ignored signal stays ignored across exec.
+    @Test func workerObeysTerminateFromAParentThatIgnoresSIGTERM() async throws {
+        let workerURL = try #require(locateBuiltWorker())
+        let previous = signal(SIGTERM, SIG_IGN)
+        defer { signal(SIGTERM, previous) }
+
+        let client = SpeechWorkerClient(executableURL: workerURL)
+        try await client.ping()
+        client.terminateSynchronously()
+
+        let deadline = ContinuousClock.now + .seconds(5)
+        while await client.isRunning && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(await !client.isRunning)
+        await client.shutdown()
     }
 
     private func locateBuiltWorker() -> URL? {

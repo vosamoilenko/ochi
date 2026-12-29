@@ -15,7 +15,8 @@ public enum SpeechWorkerRequest: Codable, Sendable, Equatable {
     case finish(sessionID: String)
     case cancel(sessionID: String)
     case transcribeFile(id: String, path: String, model: SpeechWorkerModel, useVAD: Bool)
-    case transcribeSamples(id: String, model: SpeechWorkerModel, useVAD: Bool)
+    /// Followed by as many PCM frames as it takes to carry `sampleCount` samples.
+    case transcribeSamples(id: String, model: SpeechWorkerModel, useVAD: Bool, sampleCount: Int)
     case shutdown
 }
 
@@ -41,6 +42,8 @@ public enum SpeechWireFrame: Sendable {
     public static let kindPCM: UInt8 = 0x02
     /// Guard against corrupt frames (64 MB max payload = >16 minutes of raw 16 kHz Float32 audio).
     public static let maxPayloadBytes: UInt32 = 64 * 1024 * 1024
+    /// One minute per frame: a recording of any length is sent as several frames that all stay under the cap.
+    public static let samplesPerFrame = 16_000 * 60
 
     public static func encodeJSON<T: Encodable>(_ value: T) throws -> Data {
         let payload = try JSONEncoder().encode(value)
@@ -139,6 +142,22 @@ public enum SpeechWireFrame: Sendable {
             }
         }
         return true
+    }
+}
+
+/// Collects the PCM frames that follow a `transcribeSamples` request until the announced count has arrived.
+public struct SpeechSampleBatch: Sendable {
+    public let expectedCount: Int
+    public private(set) var samples: [Float] = []
+
+    public init(expectedCount: Int) {
+        self.expectedCount = expectedCount
+    }
+
+    public var isComplete: Bool { samples.count >= expectedCount }
+
+    public mutating func append(_ frame: [Float]) {
+        samples.append(contentsOf: frame)
     }
 }
 
