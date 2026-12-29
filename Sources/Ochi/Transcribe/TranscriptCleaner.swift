@@ -12,8 +12,16 @@ enum TranscriptCleaner {
 
     /// Valid English doubled words that must never be collapsed as stutters.
     private static let allowedDoubles: Set<String> = [
-        "had", "that", "very", "really", "bye", "no", "ha", "blah", "so", "yes", "wait"
+        "had", "that", "very", "really", "bye", "no", "ha", "blah", "so", "yes", "wait",
+        // Spoken numbers: "five five five" is a phone number, not a stutter.
+        "zero", "oh", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+        "eleven", "twelve", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"
     ]
+
+    /// "I I" and "a a" are stutters; any other doubled letter is someone spelling ("A N N A").
+    private static func isSpelledLetter(_ word: String) -> Bool {
+        word.count == 1 && word != "i" && word != "a"
+    }
 
     static func clean(_ raw: String, removeFillers: Bool = true) -> String {
         var text = raw
@@ -37,21 +45,22 @@ enum TranscriptCleaner {
     /// (preserving `...` ellipses).
     static func fixPunctuationSpacing(_ input: String) -> String {
         var text = input
+        // A dot that starts a word belongs to that word (`.NET`, `.gitignore`), so no rule below may take it.
         // Remove space before attaching punctuation (`. , ? ! ; : … ) ] }`).
         text = text.replacingOccurrences(
-            of: #"\s+([.,?!;:…\)\]\}])"#,
+            of: #"\s+(?!\.[\p{L}\p{N}])([.,?!;:…\)\]\}])"#,
             with: "$1",
             options: .regularExpression
         )
         // Collapse conflicting/duplicate punctuation like `? .` or `, .` or `! .` -> first strong mark.
         text = text.replacingOccurrences(
-            of: #"([?!])\s*[.,]+"#,
+            of: #"([?!])\s*[.,]+(?![\p{L}\p{N}])"#,
             with: "$1",
             options: .regularExpression
         )
         // Collapse comma immediately before sentence terminator (e.g. "I think,." -> "I think.").
         text = text.replacingOccurrences(
-            of: #",\s*([.?!])"#,
+            of: #",\s*([.?!])(?![\p{L}\p{N}])"#,
             with: "$1",
             options: .regularExpression
         )
@@ -63,7 +72,7 @@ enum TranscriptCleaner {
         )
         // Collapse `. .` (spaced double period) -> `.`, while leaving unspaced `...` ellipsis intact.
         text = text.replacingOccurrences(
-            of: #"\.\s+\."#,
+            of: #"\.\s+\.(?![\p{L}\p{N}])"#,
             with: ".",
             options: .regularExpression
         )
@@ -148,6 +157,7 @@ enum TranscriptCleaner {
                prevLower == currLower,
                prevCore.allSatisfy(\.isLetter),
                !allowedDoubles.contains(prevLower),
+               !isSpelledLetter(prevLower),
                prevAllowsMerge,
                currLead.isEmpty
             {
