@@ -44,15 +44,33 @@ final class SampleAccumulator: @unchecked Sendable {
         var lastStrictActivitySampleEnd = 0
     }
 
-    private let converter = AudioConverter(resamplerQuality: .balanced)
+    private let converterLock = Mutex<AudioConverter>(AudioConverter(resamplerQuality: .balanced))
     private let state = Mutex<State>(State())
 
     @discardableResult
     func append(_ buffer: AVAudioPCMBuffer) -> AudioProgress {
-        guard let resampled = try? converter.resampleBuffer(buffer), !resampled.isEmpty else {
-            return progress()
+        appendWithSamples(buffer).progress
+    }
+
+    func appendWithSamples(_ buffer: AVAudioPCMBuffer) -> (progress: AudioProgress, samples: [Float]) {
+        guard buffer.frameLength > 0 else { return (progress(), []) }
+        let resampled: [Float]? = converterLock.withLock { converter in
+            if let ok = try? converter.resampleBuffer(buffer) {
+                return ok
+            }
+            // Recreate the converter once on error (e.g. Bluetooth HFP format/channel switch mid-recording).
+            converter = AudioConverter(resamplerQuality: .balanced)
+            do {
+                return try converter.resampleBuffer(buffer)
+            } catch {
+                NSLog("SampleAccumulator: resample failed after reset (%@)", error.localizedDescription)
+                return nil
+            }
         }
-        return append(samples: resampled)
+        guard let resampled, !resampled.isEmpty else {
+            return (progress(), [])
+        }
+        return (append(samples: resampled), resampled)
     }
 
     @discardableResult
@@ -200,7 +218,8 @@ final class MicRecorder {
 
     func start(
         onLive: @escaping @MainActor () -> Void,
-        onFailure: @escaping @MainActor (String) -> Void
+        onFailure: @escaping @MainActor (String) -> Void,
+        onSamples: (@Sendable ([Float]) -> Void)? = nil
     ) throws -> (
         updates: AsyncStream<SampleAccumulator.AudioProgress>,
         snapshot: @Sendable () -> SampleAccumulator.AudioSnapshot
@@ -238,7 +257,10 @@ final class MicRecorder {
                 }
                 sidecar?.write(handedOver)
                 AudioLevels.measure(handedOver, into: meter)
-                let progress = accumulator.append(handedOver)
+                let (progress, samples) = accumulator.appendWithSamples(handedOver)
+                if !samples.isEmpty {
+                    onSamples?(samples)
+                }
                 continuation.yield(progress)
             },
             onFailure: { message in
@@ -305,8 +327,13 @@ final class MicRecorder {
 /// `@unchecked Sendable`: every stored property is read and written on `Self.audioQueue` only.
 private final class MicRig: @unchecked Sendable {
     private static let attempts = 6
-    private static let retryDelay: DispatchTimeInterval = .milliseconds(150)
-    private static let silenceLimit: DispatchTimeInterval = .seconds(1)
+    private static let retryDelay: DispatchTimeInterval = .milliseconds(250)
+    /// AirPods / Bluetooth HFP negotiation routinely takes 1.5–2.2 s; tearing down at 1.0 s interrupts the handshake.
+    private static let startupSilenceLimit: DispatchTimeInterval = .milliseconds(2500)
+    /// Mid-recording stall watchdog: if callbacks stop arriving for 2.5 s after audio was flowing, re-arm the unit.
+    private static let stallCheckInterval: DispatchTimeInterval = .seconds(1)
+    private static let stallThresholdNs: UInt64 = 2_500_000_000
+    private static let maxConsecutiveStallRecoveries = 4
 
     /// Shared serial CoreAudio queue: lets `stop()` return right after `stopAndDrain()` while
     /// HAL listener removal + uninitialize + dispose finish asynchronously strictly before any next `arm()`.
@@ -318,6 +345,7 @@ private final class MicRig: @unchecked Sendable {
     private var isRunning = false
     private var capture: MicCapture?
     private var generation = 0
+    private var consecutiveStallRecoveries = 0
     private var watches: [(object: AudioObjectID, address: AudioObjectPropertyAddress)] = []
     private let token: Int
 
@@ -404,7 +432,18 @@ private final class MicRig: @unchecked Sendable {
 
         let capture: MicCapture
         do {
-            capture = try MicCapture(device: device, onBuffer: onBuffer)
+            capture = try MicCapture(
+                device: device,
+                onBuffer: onBuffer,
+                onRenderError: { [weak self] status in
+                    guard let rig = self else { return }
+                    Self.audioQueue.async {
+                        guard rig.isRunning, rig.generation == armed else { return }
+                        NSLog("MicRig: AudioUnitRender failed (%d); re-arming capture", Int(status))
+                        rig.retry(attempt, generation: armed)
+                    }
+                }
+            )
         } catch let error as TranscriptionError {
             fail(error.description)
             return
@@ -420,10 +459,40 @@ private final class MicRig: @unchecked Sendable {
             return
         }
         // A Bluetooth headset switching A2DP to HFP as capture starts can leave the unit running with no callbacks
-        // and no error, so a start that stays silent is replaced by a new unit around the format the device took.
-        Self.audioQueue.asyncAfter(deadline: .now() + Self.silenceLimit) { [weak self] in
-            guard let self, self.generation == armed, self.capture?.deliveredFrames == 0 else { return }
-            self.retry(attempt, generation: armed, immediately: true)
+        // and no error, so a start that stays silent past the HFP handshake window is replaced by a fresh unit.
+        Self.audioQueue.asyncAfter(deadline: .now() + Self.startupSilenceLimit) { [weak self] in
+            guard let self, self.isRunning, self.generation == armed else { return }
+            if self.capture?.deliveredFrames == 0 {
+                NSLog("MicRig: no audio frames after startup grace (attempt %d); re-arming", attempt)
+                self.retry(attempt, generation: armed, immediately: true)
+            } else {
+                self.consecutiveStallRecoveries = 0
+                self.scheduleStallWatch(generation: armed)
+            }
+        }
+    }
+
+    private func scheduleStallWatch(generation armed: Int) {
+        Self.audioQueue.asyncAfter(deadline: .now() + Self.stallCheckInterval) { [weak self] in
+            guard let self, self.isRunning, self.generation == armed, let capture = self.capture else { return }
+            let lastNs = capture.lastDeliveryUptimeNanoseconds
+            let nowNs = DispatchTime.now().uptimeNanoseconds
+            if lastNs > 0, nowNs >= lastNs, nowNs - lastNs >= Self.stallThresholdNs {
+                if self.consecutiveStallRecoveries < Self.maxConsecutiveStallRecoveries {
+                    self.consecutiveStallRecoveries += 1
+                    NSLog(
+                        "MicRig: audio stream stalled for >=2.5s after %d frames; re-arming (%d/%d)",
+                        capture.deliveredFrames,
+                        self.consecutiveStallRecoveries,
+                        Self.maxConsecutiveStallRecoveries
+                    )
+                    self.arm(attempt: 0)
+                    return
+                }
+            } else if lastNs > 0 {
+                self.consecutiveStallRecoveries = 0
+            }
+            self.scheduleStallWatch(generation: armed)
         }
     }
 
@@ -465,17 +534,22 @@ private final class MicRig: @unchecked Sendable {
     }
 
     private func watch(_ device: AudioObjectID, followsDefault: Bool) {
-        var watched = [
-            (device, kAudioDevicePropertyNominalSampleRate),
-            (device, kAudioDevicePropertyDeviceIsAlive)
+        var watched: [(AudioObjectID, AudioObjectPropertySelector, AudioObjectPropertyScope)] = [
+            (device, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal),
+            (device, kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal),
+            (device, kAudioDevicePropertyStreamFormat, kAudioObjectPropertyScopeInput)
         ]
         if followsDefault {
-            watched.append((AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultInputDevice))
+            watched.append((
+                AudioObjectID(kAudioObjectSystemObject),
+                kAudioHardwarePropertyDefaultInputDevice,
+                kAudioObjectPropertyScopeGlobal
+            ))
         }
-        for (object, selector) in watched {
+        for (object, selector, scope) in watched {
             var address = AudioObjectPropertyAddress(
                 mSelector: selector,
-                mScope: kAudioObjectPropertyScopeGlobal,
+                mScope: scope,
                 mElement: kAudioObjectPropertyElementMain
             )
             guard AudioObjectAddPropertyListener(

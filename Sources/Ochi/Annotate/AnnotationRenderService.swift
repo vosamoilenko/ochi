@@ -162,29 +162,8 @@ final class AnnotationRenderService: DerivedReading {
         renders.set(.running, clip: clipID, facet: doc.revision, stamp: stamp)
         Task.detached(priority: .utility) {
             await flattens.acquire()
-            let state: State
-            var assets: [UUID: CGImage] = [:]
-            if let annotations {
-                for id in doc.assetIDs {
-                    guard let data = await annotations.assetData(
-                        AssetName.filename(for: id), for: name
-                    ), let image = Self.bitmap(data) else {
-                        assets = [:]
-                        break
-                    }
-                    assets[id] = image
-                }
-            }
-            if assets.count == doc.assetIDs.count,
-               let source = await blobs.blobData(name),
-               let background = Self.bitmap(source),
-               let flattened = try? AnnotationRenderer.renderPNG(
-                   doc, into: background, assets: assets
-               ) {
-                state = .done(flattened)
-            } else {
-                state = .failed
-            }
+            let flattened = await Self.flatten(doc, name: name, blobs: blobs, annotations: annotations)
+            let state: State = flattened.map { .done($0) } ?? .failed
             await flattens.release()
             await MainActor.run { [weak self] in
                 guard let self else { return }
@@ -197,6 +176,34 @@ final class AnnotationRenderService: DerivedReading {
             }
         }
         return .running
+    }
+
+    /// The saved markup drawn into its picture, for a thumbnail that was evicted. Always rendered from disk.
+    func flattened(blobFilename name: String) async -> Data? {
+        guard let blobs, let annotations,
+              let doc = try? await annotations.load(name), !doc.isEmpty else { return nil }
+        await flattens.acquire()
+        let data = await Self.flatten(doc, name: name, blobs: blobs, annotations: annotations)
+        await flattens.release()
+        return data
+    }
+
+    private nonisolated static func flatten(
+        _ doc: Doc, name: String, blobs: BlobStore, annotations: AnnotationStore?
+    ) async -> Data? {
+        var assets: [UUID: CGImage] = [:]
+        if let annotations {
+            for id in doc.assetIDs {
+                guard let data = await annotations.assetData(
+                    AssetName.filename(for: id), for: name
+                ), let image = bitmap(data) else { return nil }
+                assets[id] = image
+            }
+        }
+        guard assets.count == doc.assetIDs.count,
+              let source = await blobs.blobData(name),
+              let background = bitmap(source) else { return nil }
+        return try? AnnotationRenderer.renderPNG(doc, into: background, assets: assets)
     }
 
     private func settle(_ state: State, key: DerivedKey<Int>) {

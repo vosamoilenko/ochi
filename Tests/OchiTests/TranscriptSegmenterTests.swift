@@ -65,5 +65,35 @@ import Testing
     @Test func nothingInNothingOut() {
         #expect(TranscriptSegmenter.segments(from: []).isEmpty)
     }
+
+    @Test func fluidAudioSpacePrefixedTokensDoNotSplitBeforePunctuation() {
+        // FluidAudio replaces SentencePiece `▁` with `" "`; previously `marksWords` was false and
+        // any pause/length cut right before `.` or `,` produced stray `" ."` / `" ,"`.
+        let gap = TranscriptSegmenter.pauseCut + 0.2
+        let segments = TranscriptSegmenter.segments(from: [
+            token(" This", 0.0, 0.2),
+            token(" is", 0.2, 0.4),
+            token(" a", 0.4, 0.5),
+            token(" test", 0.5, 0.8),
+            token(".", 0.8 + gap, 0.85 + gap),
+            token(" Next", 0.9 + gap, 1.1 + gap),
+            token(" ,", 1.1 + gap, 1.15 + gap),
+            token(" right", 1.2 + gap, 1.4 + gap),
+            token(" ?", 1.4 + gap, 1.45 + gap)
+        ])
+        #expect(segments.map(\.text) == ["This is a test.", "Next, right?"])
+        #expect(TranscriptFormatter.plain(segments) == "This is a test. Next, right?")
+    }
+
+    @Test func spacePrefixedSubwordsStayJoined() {
+        let segments = TranscriptSegmenter.segments(from: [
+            token(" Trans", 0, 0.2),
+            token("crib", 0.2, 0.3),
+            token("ing", 0.3, 0.4),
+            token(" works", 0.4, 0.6),
+            token(".", 0.6, 0.65)
+        ])
+        #expect(segments.map(\.text) == ["Transcribing works."])
+    }
 }
 

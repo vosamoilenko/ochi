@@ -152,6 +152,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             Task { await nclip.stop() }
             if preferences.cliEnabled { Darwin.unlink(WirePaths.socketURL().path) }
         }
+        SpeechWorkerClient.shared.terminateSynchronously()
     }
 
     private func installTerminateHandler() {
@@ -165,13 +166,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func installTranscription() {
+        let prefs = preferences
         let session = TranscribeSession {
             if ProcessInfo.processInfo.environment["OCHI_SPEECH_ENGINE"]?.lowercased() == "apple",
                #available(macOS 26.0, *)
             {
                 return AppleSpeechTranscriptionProvider()
             }
-            return ParakeetTranscriptionProvider()
+            switch prefs.speechModel {
+            case .englishUnified:
+                return UnifiedParakeetProvider()
+            case .multilingualV3:
+                return ParakeetTranscriptionProvider()
+            }
         }
         session.inputDeviceUID = preferences.transcribeInputDeviceUID
         session.onTranscript = { [weak model] text, target in
@@ -192,10 +199,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func scheduleSpeechPrewarm(after delay: Duration) {
         guard preferences.hasUsedDictation else { return }
         guard ProcessInfo.processInfo.environment["OCHI_SPEECH_ENGINE"]?.lowercased() != "apple" else { return }
+        let choice = preferences.speechModel
         Task(priority: .utility) {
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled else { return }
-            await SpeechModels.shared.prewarm()
+            if SpeechWorkerClient.shared.isWorkerAvailable {
+                let workerModel: SpeechWorkerModel = (choice == .englishUnified)
+                    ? .englishUnified
+                    : .multilingualV3
+                await SpeechWorkerClient.shared.prewarm(model: workerModel)
+                return
+            }
+            switch choice {
+            case .englishUnified:
+                await UnifiedSpeechEngine.shared.prewarm()
+            case .multilingualV3:
+                await SpeechModels.shared.prewarm()
+            }
         }
     }
 
@@ -380,6 +400,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         model.annotations.blobs = blobs
         model.annotations.annotations = annotationStore
         model.annotations.thumbnails = model.thumbnails
+        model.thumbnails?.annotatedSource = { [weak annotations = model.annotations] name in
+            await annotations?.flattened(blobFilename: name)
+        }
         let paste = PasteService(
             store: store,
             blobs: blobs,

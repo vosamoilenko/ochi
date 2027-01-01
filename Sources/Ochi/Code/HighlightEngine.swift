@@ -14,10 +14,32 @@ actor HighlightEngine {
         "markdown", "perl", "r", "scala", "haskell", "elixir", "powershell"
     ]
 
+    private let idleLimit: Duration
     private var context: JSContext?
     private var hljs: JSValue?
     private var didLoad = false
     private var registeredLanguages: [String: Bool] = [:]
+    private var idleTask: Task<Void, Never>?
+    nonisolated(unsafe) private var pressureSource: DispatchSourceMemoryPressure?
+
+    init(idleLimit: Duration = .seconds(300)) {
+        self.idleLimit = idleLimit
+    }
+
+    deinit {
+        pressureSource?.cancel()
+    }
+
+    var isLoaded: Bool { hljs != nil }
+
+    func unload() {
+        idleTask?.cancel()
+        idleTask = nil
+        context = nil
+        hljs = nil
+        didLoad = false
+        registeredLanguages.removeAll()
+    }
 
     func detect(_ source: String) -> CodeDetection? {
         PerfProbe.shared.measure("highlight.detect") {
@@ -94,8 +116,12 @@ actor HighlightEngine {
     // MARK: - Engine
 
     private func engine() -> JSValue? {
-        if didLoad { return hljs }
+        if didLoad {
+            if hljs != nil { bumpIdleTimer() }
+            return hljs
+        }
         didLoad = true
+        installMemoryPressureWatcherIfNeeded()
 
         guard let url = Bundle.module.url(forResource: "highlight.min", withExtension: "js"),
               let script = try? String(contentsOf: url, encoding: .utf8)
@@ -115,7 +141,35 @@ actor HighlightEngine {
         }
         self.context = context
         self.hljs = loaded
+        bumpIdleTimer()
         return loaded
+    }
+
+    private func bumpIdleTimer() {
+        idleTask?.cancel()
+        let limit = idleLimit
+        idleTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: limit)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            await self?.unload()
+        }
+    }
+
+    private func installMemoryPressureWatcherIfNeeded() {
+        guard pressureSource == nil else { return }
+        let source = DispatchSource.makeMemoryPressureSource(
+            eventMask: [.warning, .critical],
+            queue: .global(qos: .utility)
+        )
+        source.setEventHandler { [weak self] in
+            Task { await self?.unload() }
+        }
+        source.resume()
+        pressureSource = source
     }
 
     /// `hljs.highlight` throws on an unknown grammar rather than falling back.

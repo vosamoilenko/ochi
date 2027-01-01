@@ -10,7 +10,6 @@ import SwiftUI
 struct AnnotateWorkspace: View {
     @Bindable var model: CanvasModel
 
-    @State private var monitor: Any?
     @State private var viewportFrame: CGRect = .zero
     @State private var isDropTargeted = false
 
@@ -22,9 +21,15 @@ struct AnnotateWorkspace: View {
                     .opacity(isDropTargeted ? 1 : 0)
                     .allowsHitTesting(false)
             }
+            .background {
+                LocalEventMonitorView(
+                    mask: [.scrollWheel, .magnify, .keyDown, .keyUp, .leftMouseDown, .rightMouseDown, .flagsChanged]
+                ) { event in
+                    handle(event) ? nil : event
+                }
+                .allowsHitTesting(false)
+            }
             .animation(Motion.contentFade, value: isDropTargeted)
-            .onAppear(perform: startMonitor)
-            .onDisappear(perform: stopMonitor)
     }
 
     @ViewBuilder
@@ -170,20 +175,6 @@ struct AnnotateWorkspace: View {
     }
 
     // MARK: - Wheel, Pinch & Space Pan
-
-    private func startMonitor() {
-        guard monitor == nil else { return }
-        monitor = NSEvent.addLocalMonitorForEvents(
-            matching: [.scrollWheel, .magnify, .keyDown, .keyUp, .leftMouseDown, .rightMouseDown, .flagsChanged]
-        ) { event in
-            handle(event) ? nil : event
-        }
-    }
-
-    private func stopMonitor() {
-        if let monitor { NSEvent.removeMonitor(monitor) }
-        monitor = nil
-    }
 
     @MainActor
     private func handle(_ event: NSEvent) -> Bool {

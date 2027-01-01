@@ -57,6 +57,8 @@ done
 APP_NAME="Ochi"
 CLI_TARGET="OchiCLI"
 CLI_NAME="ochi"
+SPEECH_WORKER_TARGET="OchiSpeechWorker"
+SPEECH_WORKER_NAME="ochi-speech-worker"
 BUNDLE_ID="com.ochi.app"
 BUILD_DIR=".build/${CONFIG}"
 APP_DIR="build/${APP_NAME}.app"
@@ -68,8 +70,9 @@ echo "==> assembling ${APP_DIR}"
 rm -rf "${APP_DIR}"
 mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Helpers" "${APP_DIR}/Contents/Resources"
 cp "${BUILD_DIR}/${APP_NAME}" "${APP_DIR}/Contents/MacOS/${APP_NAME}"
-# Keep CLI in Contents/Helpers so case-insensitive APFS never collides Ochi with ochi.
+# Keep helpers in Contents/Helpers so case-insensitive APFS never collides Ochi with ochi.
 cp "${BUILD_DIR}/${CLI_TARGET}" "${APP_DIR}/Contents/Helpers/${CLI_NAME}"
+cp "${BUILD_DIR}/${SPEECH_WORKER_TARGET}" "${APP_DIR}/Contents/Helpers/${SPEECH_WORKER_NAME}"
 cp "Resources/Info.plist" "${APP_DIR}/Contents/Info.plist"
 
 plutil -lint "Resources/Info.plist" "Resources/quick-action/Info.plist" "Resources/quick-action/document.wflow" >/dev/null
@@ -86,9 +89,9 @@ if [ "${CONFIG}" = "release" ]; then
     rm -rf "build/dSYMs/${APP_NAME}-${BUILD_NUMBER}.dSYM"
     cp -R "${BUILD_DIR}/${APP_NAME}.dSYM" "build/dSYMs/${APP_NAME}-${BUILD_NUMBER}.dSYM"
   fi
-  strip -x "${APP_DIR}/Contents/MacOS/${APP_NAME}" "${APP_DIR}/Contents/Helpers/${CLI_NAME}"
+  strip -x "${APP_DIR}/Contents/MacOS/${APP_NAME}" "${APP_DIR}/Contents/Helpers/${CLI_NAME}" "${APP_DIR}/Contents/Helpers/${SPEECH_WORKER_NAME}"
   # Remove any build-machine LC_RPATH entries pointing under /Users/ before signing.
-  for bin in "${APP_DIR}/Contents/MacOS/${APP_NAME}" "${APP_DIR}/Contents/Helpers/${CLI_NAME}"; do
+  for bin in "${APP_DIR}/Contents/MacOS/${APP_NAME}" "${APP_DIR}/Contents/Helpers/${CLI_NAME}" "${APP_DIR}/Contents/Helpers/${SPEECH_WORKER_NAME}"; do
     while IFS= read -r rpath; do
       [ -n "${rpath}" ] && install_name_tool -delete_rpath "${rpath}" "${bin}" 2>/dev/null || true
     done < <(otool -l "${bin}" | awk '/cmd LC_RPATH/{f=1} f && /path \/Users\//{print $2; f=0}')
@@ -115,6 +118,7 @@ fi
 sign_bundle() {
   local target="$1"
   local helper="${target}/Contents/Helpers/${CLI_NAME}"
+  local speech_worker="${target}/Contents/Helpers/${SPEECH_WORKER_NAME}"
   if [ -z "${SIGN_IDENTITY}" ]; then
     if [ "${REQUIRE_IDENTITY}" -eq 1 ]; then
       echo "!!  No signing identity found and --require-identity was set." >&2
@@ -122,6 +126,7 @@ sign_bundle() {
     fi
     echo "    !!  no signing identity found — falling back to ad-hoc." >&2
     codesign --force --sign - --identifier "${BUNDLE_ID}.cli" "${helper}" || true
+    codesign --force --sign - --identifier "${BUNDLE_ID}.speech-worker" "${speech_worker}" || true
     codesign --force --sign - --identifier "${BUNDLE_ID}" "${target}" || true
     return
   fi
@@ -134,6 +139,7 @@ sign_bundle() {
     app_entitlements=(--entitlements "Resources/Ochi.entitlements")
   fi
   if codesign --force ${runtime_flags[@]+"${runtime_flags[@]}"} --sign "${SIGN_IDENTITY}" --identifier "${BUNDLE_ID}.cli" "${helper}" \
+    && codesign --force ${runtime_flags[@]+"${runtime_flags[@]}"} --sign "${SIGN_IDENTITY}" --identifier "${BUNDLE_ID}.speech-worker" "${speech_worker}" \
     && codesign --force ${runtime_flags[@]+"${runtime_flags[@]}"} ${app_entitlements[@]+"${app_entitlements[@]}"} --sign "${SIGN_IDENTITY}" --identifier "${BUNDLE_ID}" "${target}"; then
     echo "    signed with ${SIGN_IDENTITY} (${runtime_flags[*]:-development}) — permissions persist across updates"
   else
@@ -143,6 +149,7 @@ sign_bundle() {
     fi
     echo "    !!  signing with ${SIGN_IDENTITY} failed — falling back to ad-hoc." >&2
     codesign --force --sign - --identifier "${BUNDLE_ID}.cli" "${helper}" || true
+    codesign --force --sign - --identifier "${BUNDLE_ID}.speech-worker" "${speech_worker}" || true
     codesign --force --sign - --identifier "${BUNDLE_ID}" "${target}" || true
   fi
 }

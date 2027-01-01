@@ -9,6 +9,15 @@ struct ParakeetTranscriptionProvider: TranscriptionProvider {
     var prefersAudioSamples: Bool { true }
 
     func transcribe(fileURL: URL) async throws -> [TranscriptSegment] {
+        if SpeechWorkerClient.shared.isWorkerAvailable {
+            let text = try await SpeechWorkerClient.shared.transcribeFile(
+                path: fileURL.path,
+                model: .multilingualV3,
+                useVAD: false
+            )
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? [] : [TranscriptSegment(start: 0, text: trimmed)]
+        }
         await SpeechModels.shared.acquire()
         defer { Task { await SpeechModels.shared.release() } }
         let (manager, decoderLayers) = try await SpeechModels.shared.asrManager()
@@ -23,6 +32,15 @@ struct ParakeetTranscriptionProvider: TranscriptionProvider {
     }
 
     func transcribe(samples: [Float], reuse: BatchWindowReuseContext?) async throws -> [TranscriptSegment] {
+        if SpeechWorkerClient.shared.isWorkerAvailable {
+            let text = try await SpeechWorkerClient.shared.transcribeSamples(
+                samples,
+                model: .multilingualV3,
+                useVAD: false
+            )
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? [] : [TranscriptSegment(start: 0, text: trimmed)]
+        }
         await SpeechModels.shared.acquire()
         defer { Task { await SpeechModels.shared.release() } }
         let (manager, decoderLayers) = try await SpeechModels.shared.asrManager()

@@ -4,6 +4,22 @@ import OchiEyes
 import Observation
 import Security
 
+enum SpeechModelChoice: String, CaseIterable, Codable, Identifiable, Sendable {
+    /// English-only streaming Parakeet Unified 0.6B (`int8`, 1120 ms tier) with Silero VAD.
+    case englishUnified
+    /// 25-language Parakeet TDT 0.6B v3.
+    case multilingualV3
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .englishUnified: "English (Fast, Streaming)"
+        case .multilingualV3: "Multilingual (25 languages)"
+        }
+    }
+}
+
 struct IgnoredApp: Codable, Equatable, Identifiable, Sendable {
     var bundleID: String
     var name: String
@@ -189,6 +205,14 @@ final class Preferences {
         }
     }
 
+    var speechModel: SpeechModelChoice {
+        didSet { write(oldValue.rawValue, speechModel.rawValue, Key.speechModel) }
+    }
+
+    var cleanFillerWords: Bool {
+        didSet { write(oldValue, cleanFillerWords, Key.cleanFillerWords) }
+    }
+
     var glass: GlassSettings {
         didSet {
             let clamped = glass.clamped
@@ -336,7 +360,8 @@ final class Preferences {
             Key.meaningSearch: false,
             Key.vaultExpiry: Self.defaultVaultExpiryHours,
             Key.requiresAuthToReveal: false,
-            Key.bitwardenEnabled: false
+            Key.bitwardenEnabled: false,
+            Key.cleanFillerWords: true
         ])
         autoPasteEnabled = defaults.bool(forKey: Key.autoPaste)
         hoverSelectsEnabled = defaults.bool(forKey: Key.hoverSelects)
@@ -374,6 +399,9 @@ final class Preferences {
         transcribePaneHotkey = Self.decode(HotkeyBinding.self, defaults, Key.transcribePaneHotkey)
             ?? .transcribePaneDefault
         transcribeInputDeviceUID = defaults.string(forKey: Key.transcribeInputDeviceUID) ?? ""
+        speechModel = defaults.string(forKey: Key.speechModel)
+            .flatMap(SpeechModelChoice.init(rawValue:)) ?? .englishUnified
+        cleanFillerWords = defaults.bool(forKey: Key.cleanFillerWords)
         glass = (Self.decode(GlassSettings.self, defaults, Key.glass) ?? GlassSettings()).clamped
         eyes = (Self.decode(EyesAppearance.self, defaults, Key.eyes) ?? EyesAppearance()).clamped
         notch = (Self.decode(NotchMetrics.self, defaults, Key.notch) ?? NotchMetrics()).clamped
@@ -422,6 +450,8 @@ final class Preferences {
         static let pasteFileHotkey = "pasteFileHotkeyBinding"
         static let transcribePaneHotkey = "transcribePaneHotkeyBinding"
         static let transcribeInputDeviceUID = "transcribeInputDeviceUID"
+        static let speechModel = "speechModelChoice"
+        static let cleanFillerWords = "cleanFillerWords"
         static let seenWelcome = "hasSeenWelcome"
         static let usedDictation = "hasUsedDictation"
         static let launchAtLogin = "launchAtLogin"

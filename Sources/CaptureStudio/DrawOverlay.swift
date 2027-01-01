@@ -133,8 +133,10 @@ extension CaptureStudio {
         guard let draw else { return }
         thaw()
         self.draw = nil
+        draw.panel.onEscape = {}
         draw.panel.orderOut(nil)
         draw.panel.contentView = nil
+        draw.panel.close()
     }
 
     private func shootDraw(_ drawing: Data) {
